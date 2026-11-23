@@ -41,7 +41,6 @@ async function resolveRoot(anchor) {
 }
 
 export const FmPrimaryPretoolCheck = async ({ directory, worktree }) => {
-  if (process.env.FM_TASK_ID) return {};
   const root = worktree ? (() => {
     try {
       return realpathSync(worktree);
@@ -87,7 +86,6 @@ export default {
   id: "fm.primary.pretool-check",
   server: FmPrimaryPretoolCheck,
   setup(ctx) {
-    if (process.env.FM_TASK_ID) return;
     installPretoolCheck(ctx);
   },
 };

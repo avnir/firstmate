@@ -4015,6 +4015,30 @@ if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
   validate_worktree_teardown_safety || exit 1
 fi
 
+# A worker-named Compose project is ours only when every container was created
+# from this task's worktree. Leave shared and main projects untouched.
+if [ "$KIND" != secondmate ] && teardown_owns_worktree && [ "$WT" != "$PROJ" ] && command -v docker >/dev/null 2>&1; then
+  docker_projects=$(docker ps -a --filter "label=com.docker.compose.project.working_dir=$WT" --format '{{.Label "com.docker.compose.project"}}') || exit 1
+  if [ -n "$docker_projects" ]; then
+    while IFS= read -r docker_project; do
+      [ -n "$docker_project" ] || continue
+      docker_ids=$(docker ps -aq --filter "label=com.docker.compose.project=$docker_project") || exit 1
+      while IFS= read -r docker_id; do
+        [ -n "$docker_id" ] || continue
+        docker_dir=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$docker_id") || exit 1
+        [ "$docker_dir" = "$WT" ] || { echo "error: Compose project $docker_project includes a container outside worker worktree $WT" >&2; exit 1; }
+      done <<< "$docker_ids"
+      docker_running=$(docker ps -q --filter "label=com.docker.compose.project=$docker_project") || exit 1
+      while IFS= read -r docker_id; do
+        [ -n "$docker_id" ] || continue
+        docker_dir=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$docker_id") || exit 1
+        [ "$docker_dir" = "$WT" ] || { echo "error: Compose container $docker_id is outside worker worktree $WT" >&2; exit 1; }
+        docker stop "$docker_id" >/dev/null || exit 1
+      done <<< "$docker_running"
+    done <<< "$docker_projects"
+  fi
+fi
+
 if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
 # Roll the accepted legacy incarnation's stamp back to the record's exact
 # pre-stamp bytes. Uses perl - already in the teardown lifecycle's curated PATH
@@ -4270,7 +4294,7 @@ rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
   "$STATE/$ID.polytoken-busy.sh" "$STATE/$ID.pr-register-refused" \
   "$STATE/$ID.review-park" "$STATE/.review-park-closed-$ID" \
   "$STATE/$ID.pr-register-timed-out" \
-  "$STATE/.$ID.branch-outcome-index" "$STATE/.parked-gate-wake-$ID" \
+  "$STATE/.$ID.branch-outcome-index" \
   "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID"
 # kiro's per-task home is a directory (its relocated KIRO_HOME holds the hook
 # agent config, the trust setting, and this task's sessions), so it needs a

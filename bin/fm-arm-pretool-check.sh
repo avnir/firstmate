@@ -26,8 +26,7 @@
 # background execution is not itself a policy signal.
 #
 # Exit/output contract:
-#   ALLOW - exit 0 and no output. A pane FM_TASK_ID marks as a task worker
-#           always gets ALLOW in every harness mode.
+#   ALLOW - exit 0 and no output.
 #   DENY - exit 2, a Claude-shaped deny object on stderr, and a Grok-shaped
 #          deny object on stdout unless --claude was supplied.
 #   DENY, --cursor - exit 0 and Cursor's own decision object on stdout. Cursor
@@ -113,8 +112,6 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
-
-[ -z "${FM_TASK_ID:-}" ] || exit 0
 
 if [ "$CMD_SET" -eq 0 ]; then
   PAYLOAD=$(cat 2>/dev/null || true)
