@@ -12,7 +12,7 @@ These command-line and terminal facts apply to pane-backed sessions; for T3 Code
 | Exit command | `/quit`; its slash popup needs about one second between text and Enter, which the shared submit path used by the control plane handles. |
 | Interrupt | Single Escape. |
 | Skill invocation | `$<skill>`, for example `$no-mistakes`; `/<skill>` is Claude-only and Codex rejects it as "Unrecognized command". |
-| Resume | `codex resume <session-id>`, using the id printed on quit. |
+| Resume | Use the id printed on quit with `codex resume <session-id>` or, for a secondmate, `codex resume --no-daemon <session-id>` to keep its lock anchored to the TUI (flag confirmed on codex-cli 0.172.0). |
 | Model flag | `--model <model>`. |
 | Effort flag | `-c 'model_reasoning_effort="<low\|medium\|high\|xhigh\|max>"'`, verified on codex-cli 0.142.1 whose installed schema contains `model_reasoning_effort`, active config uses it, and bundled catalog advertised only the first four values while omitting `max`; current codex-cli 0.153.4 catalog data at `${CODEX_HOME:-~/.codex}/models_cache.json` advertises `max` for `gpt-5.6-luna`, which Firstmate passes for that model. |
 | Model discovery | Open the current interactive session's `/model` picker. |

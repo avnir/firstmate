@@ -1645,6 +1645,8 @@ test_secondmate_relaunch_uses_the_default_for_an_unpinned_mate() {
     || fail "the default model token should be used, got '$(journal_field "$dir" smp2 to_model)'"
   [ "$(journal_field "$dir" smp2 to_effort)" = high ] \
     || fail "the default effort token should be used, got '$(journal_field "$dir" smp2 to_effort)'"
+  assert_contains "$(cat "$dir/fake/literal")" "codex --no-daemon --model 'default-model'" \
+    "Codex secondmate relaunch must use the embedded server with the resolved model"
   pass "fm-control relaunch: a mate with no override line still resolves the default pin"
 }
 

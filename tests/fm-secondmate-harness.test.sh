@@ -1156,7 +1156,7 @@ test_spawn_explicit_harness_does_not_inherit_secondmate_harness_tokens() {
   [ "$(meta_field "$meta" model)" = default ] || fail "explicit-harness-no-tokens: meta model should stay default"
   [ "$(meta_field "$meta" effort)" = default ] || fail "explicit-harness-no-tokens: meta effort should stay default"
   launch=$(cat "$launchlog")
-  assert_contains "$launch" "codex --dangerously-bypass-approvals-and-sandbox" \
+  assert_contains "$launch" "codex --no-daemon --dangerously-bypass-approvals-and-sandbox" \
     "explicit-harness-no-tokens: launch did not use Codex bypass flag"
   assert_not_contains "$launch" "--model" "explicit-harness-no-tokens: launch must not carry a --model flag"
   assert_not_contains "$launch" "model_reasoning_effort" \
@@ -1180,8 +1180,10 @@ test_spawn_explicit_harness_uses_explicit_profile_axes() {
   [ "$(meta_field "$meta" model)" = gpt-5.5 ] || fail "explicit-harness-explicit-axes: meta model did not use explicit value"
   [ "$(meta_field "$meta" effort)" = xhigh ] || fail "explicit-harness-explicit-axes: meta effort did not use explicit value"
   launch=$(cat "$launchlog")
-  assert_contains "$launch" "--model 'gpt-5.5'" \
-    "explicit-harness-explicit-axes: launch did not use the explicit --model"
+  assert_contains "$launch" "codex --no-daemon --model 'gpt-5.5'" \
+    "explicit-harness-explicit-axes: launch must use the embedded server and explicit model"
+  assert_not_contains "$launch" "--disable hooks" \
+    "explicit-harness-explicit-axes: secondmate launch must keep hooks enabled"
   assert_contains "$launch" "-c 'model_reasoning_effort=\"xhigh\"'" \
     "explicit-harness-explicit-axes: launch did not use the explicit --effort"
   assert_not_contains "$launch" "--model 'opus'" \
@@ -1282,6 +1284,8 @@ EOF
   [ "$(meta_field "$meta" model)" = default ] || fail "crew-unaffected: crew task must not invent a model"
   [ "$(meta_field "$meta" effort)" = default ] || fail "crew-unaffected: crew task must not invent an effort"
   launch=$(cat "$launchlog")
+  assert_not_contains "$launch" "--no-daemon" "crew-unaffected: crew launch must keep default daemon behavior"
+  assert_contains "$launch" "--disable hooks" "crew-unaffected: crew launch must still disable hooks"
   assert_not_contains "$launch" "--model" "crew-unaffected: crew launch must not carry a --model flag"
   assert_not_contains "$launch" "--effort" "crew-unaffected: crew launch must not carry an --effort flag"
   pass "C9 spawn: the harness fallback chain still resolves with no tokens; crew/scout launches are unaffected by this feature"
