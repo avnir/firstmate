@@ -61,8 +61,10 @@
 #     session's next park without --restart requests a take-over of its cycle
 #     rather than an ordinary attach; bin/fm-watch-arm.sh's --take-over header owns the
 #     conditions under which that restores a single owner and the fallback;
-#   - away (an away record exists): every close goes to the engine.
-# Every turn that starts attended meets that rule again at its start, so a
+#   - away (an away record exists): a queued check selected by the home's
+#     config/away-main-checks takes the same main-only pass-through. Otherwise
+#     the engine takes the close.
+# Every turn meets its posture's rule again at its start, so a
 # close accepted away whose turn starts attended (the captain returned in
 # between) or an attended close whose task turned main-only while the
 # successor started reaches main exactly as the arm printed it, and that
@@ -1067,9 +1069,8 @@ health_record() {  # <engine-error 0|1> <reports>
 
 # Handle one close on the engine, in the posture the record gives when the
 # turn starts (TURN_POSTURE). Returns 0 when the wake is handled (or held
-# nothing the branch may claim), 2 with ATTENDED_WHY set when the turn starts
-# attended and the supervision session may not take the close
-# (attended_acceptor, whose offer scan is the turn's scope), else sets HANDLE_WHY and returns 1; sets ENGINE_ERROR
+# nothing the branch may claim), 2 with PASS_THROUGH_WHY set when main owns
+# the close, else sets HANDLE_WHY and returns 1; sets ENGINE_ERROR
 # when the turn failed on the engine itself. Runs in the host's own shell,
 # never a subshell, because it advances the host's grant and turn state.
 handle_wake() {  # <reason-lines>
@@ -1078,11 +1079,10 @@ handle_wake() {  # <reason-lines>
   LAST_TURN=
   ENGINE_ERROR=0
   HEALTH_NOTE=
-  TURN_POSTURE=attended
-  ! fm_afk_contract_away_present "$STATE" || TURN_POSTURE=away
   first=$(printf '%s\n' "$reason" | head -n 1)
+  classify_close "$first"
+  [ -z "$PASS_THROUGH_WHY" ] || return 2
   if [ "$TURN_POSTURE" = attended ]; then
-    attended_acceptor "$first" || return 2
     scope=$ATTENDED_OFFER
   else
     set --
@@ -1090,6 +1090,10 @@ handle_wake() {  # <reason-lines>
     if ! scope=$(node "$SCRIPT_DIR/fm-branch-dispatch.mjs" scope "$@" --afk 2>/dev/null); then
       HANDLE_WHY="branch eligibility could not be computed"
       return 1
+    fi
+    if away_main_check_pending; then
+      PASS_THROUGH_WHY=main-only
+      return 2
     fi
   fi
   status=$(printf '%s\n' "$scope" | sed -n 's/^status=//p')
@@ -1256,26 +1260,38 @@ turn_captain_seqs() {  # <turn>
   awk -F '\t' -v turn="$1" '$1 == turn && $3 == "captain" { printf "%s%s", sep, $2; sep = ", " }' "$RECEIPTS" 2>/dev/null
 }
 
-# Why an attended close stays with main exactly as the plain arm delivers it,
-# or nothing when the supervision session may take it. Sets ATTENDED_WHY, and
-# ATTENDED_OFFER to the offer's verdict and the scope it judged.
-attended_acceptor() {  # <first-reason-line>
+# Recovered closes can have a generic banner, so match the durable check keys.
+away_main_check_pending() {
+  local file="$CONFIG/away-main-checks" key
+  [ -f "$file" ] && [ -s "$file" ] || return 1
+  fm_wake_queued_keys check | while IFS= read -r key; do
+    case "$key" in
+      "$STATE/"*.check.sh) key=${key#"$STATE/"}; key=${key%.check.sh} ;;
+    esac
+    printf '%s\n' "$key"
+  done | grep -Fxf "$file" >/dev/null
+}
+
+# Set the posture, pass-through reason, and the attended offer's scope.
+classify_close() {  # <first-reason-line>
   local offer=
-  ATTENDED_WHY=
+  TURN_POSTURE=attended
+  PASS_THROUGH_WHY=
   ATTENDED_OFFER=
-  if ! fm_supervision_host_attended_ready "$CONFIG" "$PRIMARY"; then
-    ATTENDED_WHY=$FM_SUPERVISION_HOST_UNREADY
+  if fm_afk_contract_away_present "$STATE"; then
+    TURN_POSTURE=away
+  elif ! fm_supervision_host_attended_ready "$CONFIG" "$PRIMARY"; then
+    PASS_THROUGH_WHY=$FM_SUPERVISION_HOST_UNREADY
   elif ! fm_supervision_host_main_key "$STATE" >/dev/null; then
-    ATTENDED_WHY="the main session could not be identified"
+    PASS_THROUGH_WHY="the main session could not be identified"
   elif health_cooling; then
-    ATTENDED_WHY="the supervision session is cooling down after engine errors"
+    PASS_THROUGH_WHY="the supervision session is cooling down after engine errors"
   elif ! offer=$(printf '%s\n' "$1" | node "$SCRIPT_DIR/fm-branch-dispatch.mjs" offer 2>/dev/null); then
-    ATTENDED_WHY="branch eligibility could not be computed"
+    PASS_THROUGH_WHY="branch eligibility could not be computed"
   elif [ "$(printf '%s\n' "$offer" | sed -n 's/^eligible=//p')" != 1 ]; then
-    ATTENDED_WHY="main-only"
+    PASS_THROUGH_WHY="main-only"
   fi
   ATTENDED_OFFER=$offer
-  [ -z "$ATTENDED_WHY" ]
 }
 
 # Ownership first: a host that does not own supervision leaves the owner's
@@ -1321,30 +1337,29 @@ while :; do
     emit
     exit 0
   fi
-  # Attended: the close reaches main exactly as the plain arm delivers it,
-  # unless the supervision session may take it (attended_acceptor).
-  if ! fm_afk_contract_away_present "$STATE"; then
-    if ! attended_acceptor "$(printf '%s\n' "$REASON" | head -n 1)"; then
-      log_line "pass-through	attended	$ATTENDED_WHY	$(printf '%s\n' "$REASON" | head -n 1)"
-      acknowledged_handback
-      if [ "$ATTENDED_WHY" = main-only ]; then
-        midturn_sweep publish
-        leave_successor_for_main
-        PASS_THROUGH_RC=$?
-        if [ "$PASS_THROUGH_RC" -eq 2 ]; then
-          # An actionable banner cannot commit while the marker is handling
-          printf 'watcher: FAILED - the main-only hand-back could not restore watcher downtime\n'
-          exit 1
-        fi
+  # An unclaimed close reaches main exactly as the plain arm delivers it.
+  classify_close "$(printf '%s\n' "$REASON" | head -n 1)"
+  if [ "$TURN_POSTURE" = away ] && away_main_check_pending; then
+    PASS_THROUGH_WHY=main-only
+  fi
+  if [ -n "$PASS_THROUGH_WHY" ]; then
+    log_line "pass-through	$TURN_POSTURE	$PASS_THROUGH_WHY	$(printf '%s\n' "$REASON" | head -n 1)"
+    acknowledged_handback
+    if [ "$PASS_THROUGH_WHY" = main-only ]; then
+      [ "$TURN_POSTURE" != attended ] || midturn_sweep publish
+      leave_successor_for_main
+      PASS_THROUGH_RC=$?
+      if [ "$PASS_THROUGH_RC" -eq 2 ]; then
+        # An actionable banner cannot commit while the marker is handling
+        printf 'watcher: FAILED - the main-only hand-back could not restore watcher downtime\n'
+        exit 1
       fi
-      emit
-      exit 0
     fi
-    host_still_owner || stand_down "this session no longer owns supervision"
-  else
-    if ! host_still_owner; then
-      stand_down "this session no longer owns supervision"
-    fi
+    emit
+    exit 0
+  fi
+  host_still_owner || stand_down "this session no longer owns supervision"
+  if [ "$TURN_POSTURE" = away ]; then
     if ! fm_supervision_host_config "$CONFIG" "$PRIMARY"; then
       exit_to_main "the home no longer runs the supervision host"
     fi
@@ -1375,9 +1390,11 @@ while :; do
   handle_wake "$REASON"
   HANDLE_RC=$?
   if [ "$HANDLE_RC" -eq 2 ]; then
-    log_line "pass-through	attended	$ATTENDED_WHY	$(printf '%s\n' "$REASON" | head -n 1)"
+    log_line "pass-through	$TURN_POSTURE	$PASS_THROUGH_WHY	$(printf '%s\n' "$REASON" | head -n 1)"
     acknowledged_handback
-    [ "$ATTENDED_WHY" != main-only ] || midturn_sweep handback
+    if [ "$TURN_POSTURE" = attended ] && [ "$PASS_THROUGH_WHY" = main-only ]; then
+      midturn_sweep handback
+    fi
     # The successor this turn already started and confirmed stays up. Retiring
     # it is what left no watcher after a close that became main-only.
     detach_successor

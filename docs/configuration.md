@@ -448,6 +448,13 @@ The primary-authoritative propagation contract, including removal of a mate's lo
 `config/supervision-host` is local to each home and not inherited, because each home's engine and model are its own choice.
 While the home runs the host, main's lease-checked commands also take the per-task lease lock, so a claim by the host's engine cannot race a mutation main already started (`bin/fm-lease-lib.sh`).
 
+### Away checks for main (config/away-main-checks)
+
+The optional home-local, gitignored `config/away-main-checks` lists one exact check ID per line.
+For a watcher script such as `state/<mate>-watch.check.sh`, list `<mate>-watch`.
+While an away record exists, a pending check with a listed ID makes the supervision host deliver the close to main through the same pass-through used for attended main-only wakes.
+The host reads the list at each close and again before giving a wake to the engine.
+
 ### Acknowledged hand-back (config/supervision-handoff-ack)
 
 Create the empty, home-local `config/supervision-handoff-ack` file to enable acknowledged hand-backs on a Claude primary that runs the supervision host.
