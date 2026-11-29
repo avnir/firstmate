@@ -153,6 +153,16 @@ test_branch_prompt_routes_completed_scouts_through_guarded_cleanup() {
   pass "emitted branch prompt routes completed scouts through existing policies and leased cleanup, preserving unfinished work"
 }
 
+test_branch_prompt_hands_back_away_engine_access_failures() {
+  local prompt
+  prompt=$(bash "$ROOT/bin/fm-branch-prompt.sh") || fail "branch prompt generator failed"
+  case "$prompt" in
+    *'and your sandbox or engine environment prevents an action MAIN could take under the away words, hand the unfinished wake back to MAIN immediately.'*'end the turn without a report for the unfinished event or an acknowledgement that would consume it'*'reported with verdict captain naming the sentence and left for the return brief'*) ;;
+    *) fail "away prompt must keep an engine-blocked wake queued for main and reserve the captain verdict for unresolved authority" ;;
+  esac
+  pass "emitted branch prompt hands back engine access failures and retains captain escalation for doubts about authority"
+}
+
 # --- append-only outcome store ------------------------------------------------
 
 test_outcome_store_is_append_only_with_cursor_reads() {
@@ -1658,6 +1668,7 @@ WRAPPER
 test_branch_prompt_is_byte_stable_and_above_cache_floor
 test_branch_prompt_home_include_is_appended_last
 test_branch_prompt_routes_completed_scouts_through_guarded_cleanup
+test_branch_prompt_hands_back_away_engine_access_failures
 test_outcome_store_is_append_only_with_cursor_reads
 test_outcome_append_keeps_a_bounded_display_tail
 test_outcome_tail_keeps_whole_newest_rows_within_its_byte_budget

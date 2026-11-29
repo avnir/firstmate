@@ -682,8 +682,42 @@ test_away_wake_is_handled_on_the_engine_and_never_reaches_main() {
   pass "host: an away wake is handled on the engine through the branch contract and never reaches main"
 }
 
+test_away_configured_check_passes_through_to_main() {
+  local home id check drained
+  for id in remote-watch-extra remote-watch; do
+    home=$(make_home "away-$id" away)
+    check="$home/state/$id.check.sh"
+    printf 'remote-watch\n' > "$home/config/away-main-checks"
+    printf 'printf "fixture check result\\n"\n' > "$check"
+    chmod 0700 "$check"
+    FM_HOME="$home" "$ROOT/bin/fm-check-register.sh" "$id" >/dev/null \
+      || fail "fixture: could not register $id"
+    touch "$home/state/.last-check"
+    start_host "$home"
+    wait_until 150 watcher_live "$home" || fail "$id: the host never started a watcher cycle"
+    touch -t 200001010000 "$home/state/.last-check"
+    if [ "$id" = remote-watch-extra ]; then
+      wait_until 250 handled_at_least "$home" 1 || fail "$id: an unlisted check did not reach the engine"
+      assert_grep "check: $check: fixture check result" "$home/engine-drain.1" "the unlisted check must reach the engine"
+      stop_home_processes "$home"
+      continue
+    fi
+    wait_until_deadline 60 host_exited "$home" || fail "$id: the listed check did not reach main"
+    expect_code 0 "$(cat "$home/host.rc")" "a configured check must exit 0"
+    assert_grep "check: $check: fixture check result" "$home/host.out" "main must receive the original check close"
+    assert_no_re '^supervision-host' "$home/host.out" "the close must pass through unchanged"
+    [ "$(engine_calls "$home")" -eq 0 ] || fail "$id: the engine took the configured check"
+    watcher_live "$home" || fail "$id: the pass-through left no live successor watcher"
+    [ "$(marker_kind "$home")" = downtime ] || fail "$id: the pass-through did not restore downtime"
+    drained=$(FM_HOME="$home" "$ROOT/bin/fm-wake-drain.sh" 2>&1)
+    assert_contains "$drained" "check: $check: fixture check result" "main must be able to drain the check while away"
+    assert_contains "$(FM_HOME="$home" "$CONTRACT" readback)" 'watch the fleet; merge nothing' "main's wake must retain the away words"
+  done
+  pass "host: an exactly listed check reaches main while away and leaves a successor running"
+}
+
 test_away_turn_without_a_report_hands_the_wake_to_main() {
-  local home token
+  local home token drained
   home=$(make_home away-noreport away)
   echo noreport > "$home/stub-mode"
   start_host "$home"
@@ -701,6 +735,10 @@ test_away_turn_without_a_report_hands_the_wake_to_main() {
     *) fail "a handback must leave the recovery marker in downtime for the owner's rewake, got: $token" ;;
   esac
   assert_absent "$home/state/.supervision-host-engine" "a turn that did not handle its wake must not keep its conversation"
+  assert_absent "$home/state/branch-outcomes.jsonl" "a handed-back wake must not create a captain outcome"
+  drained=$(FM_HOME="$home" "$ROOT/bin/fm-wake-drain.sh" 2>&1)
+  assert_contains "$drained" "signal: $home/state/demo.status" "main must be able to drain the unhandled wake while away"
+  assert_contains "$(FM_HOME="$home" "$CONTRACT" readback)" 'watch the fleet; merge nothing' "the hand-back must retain the away words"
   pass "host: an engine turn that records no outcome hands its durable wake to main"
 }
 
@@ -936,6 +974,7 @@ fm_test_run \
   test_undelivered_dialog_is_fed_again_on_the_next_turn \
   test_attended_wake_with_an_unreadable_mirror_reaches_main \
   test_away_wake_is_handled_on_the_engine_and_never_reaches_main \
+  test_away_configured_check_passes_through_to_main \
   test_away_turn_without_a_report_hands_the_wake_to_main \
   test_return_during_an_engine_turn_hands_its_outcomes_to_main \
   test_silent_outcomes_are_not_relayed_when_the_captain_returns \
