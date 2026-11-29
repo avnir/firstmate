@@ -1,0 +1,16 @@
+before:
+name=fm-live-optout-worker-37261 state=running working_dir={run-worktree}/.tmp-live-compose/cases/real-optout/wt
+teardown_rc=0
+teardown_output:
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no live watcher process holds this home lock (last beat: 0s ago).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  repair missing watcher supervision with a foreground checkpoint: bin/fm-watch-checkpoint.sh --seconds 180.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+teardown task-x1 complete (window firstmate:fm-task-x1, worktree {run-worktree}/.tmp-live-compose/cases/real-optout/wt)
+Backlog: task-x1 just finished (this home keeps no markdown backlog at {run-worktree}/.tmp-live-compose/cases/real-optout/data/backlog.md). Update {run-worktree}/.tmp-live-compose/cases/real-optout/data/backlog.md - move task-x1 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+after:
+name=fm-live-optout-worker-37261 state=running
+task_state_after=removed
