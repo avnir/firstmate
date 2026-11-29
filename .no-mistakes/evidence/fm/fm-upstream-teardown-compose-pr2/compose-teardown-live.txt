@@ -1,0 +1,38 @@
+=== S: ship teardown stops worker Compose stack; sibling/prefix stacks untouched
+-- before
+fmlab2452410591-ship-w-app-1 running wd=<case>/c-ship/wt
+fmlab2452410591-ship-p-app-1 running wd=<case>/c-ship/project
+fmlab2452410591-ship-x-app-1 running wd=<case>/c-ship/wt-other
+-- teardown rc=0
+-- after
+fmlab2452410591-ship-w-app-1 exited wd=<case>/c-ship/wt
+fmlab2452410591-ship-p-app-1 running wd=<case>/c-ship/project
+fmlab2452410591-ship-x-app-1 running wd=<case>/c-ship/wt-other
+-- meta removed: yes
+=== S: scout teardown stops worker Compose stack; sibling/prefix stacks untouched
+-- before
+fmlab2452410591-scout-w-app-1 running wd=<case>/c-scout/wt
+fmlab2452410591-scout-p-app-1 running wd=<case>/c-scout/project
+fmlab2452410591-scout-x-app-1 running wd=<case>/c-scout/wt-other
+-- teardown rc=0
+-- after
+fmlab2452410591-scout-w-app-1 exited wd=<case>/c-scout/wt
+fmlab2452410591-scout-p-app-1 running wd=<case>/c-scout/project
+fmlab2452410591-scout-x-app-1 running wd=<case>/c-scout/wt-other
+-- meta removed: yes
+=== S: mixed Compose project (stopped foreign container) refuses even with --force
+-- before
+fmlab2452410591-mix-app-1 running wd=<case>/c-mixed/wt
+fmlab2452410591-mix-foreign-1 exited wd=<case>/c-mixed/elsewhere
+-- teardown --force rc=1
+stderr: REFUSED: Compose project fmlab2452410591-mix has a container outside worker worktree <case>/c-mixed/wt (7c0f613252b055fb03db4541923e45cab2430daba48b97648ad815d73de3ed71).
+-- after
+fmlab2452410591-mix-app-1 running wd=<case>/c-mixed/wt
+fmlab2452410591-mix-foreign-1 exited wd=<case>/c-mixed/elsewhere
+-- meta kept: yes
+=== docker stop events during all teardowns (fixture cleanup excluded)
+fmlab2452410591-ship-w-app-1 <no value>
+fmlab2452410591-scout-w-app-1 <no value>
+fmlab2452410591-mix-foreign-1 <no value>
+=== S: unrelated running containers on this daemon unchanged
+unchanged (11 containers)
