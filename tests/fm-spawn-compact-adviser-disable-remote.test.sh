@@ -85,9 +85,10 @@ SH
 chmod +x "$FAKEBIN/fake-ssh"
 
 # The harness the remote pane would have started, replaced by a probe that
-# reports the one environment fact under test.
+# checks the daemon flag and reports the environment fact under test.
 cat > "$PROBEBIN/codex" <<'SH'
 #!/bin/sh
+[ "${1-}" = --no-daemon ] || exit 1
 printf '%s\n' "${COMPACT_ADVISER_DISABLE-unset}"
 SH
 chmod +x "$PROBEBIN/codex"
