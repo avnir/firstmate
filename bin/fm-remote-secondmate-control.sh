@@ -201,7 +201,14 @@ state_value() { # <id>; prints recovery-grade state
     printf 'unverified\n'
     return 0
   fi
-  remote_agent_state "$REMOTE_ENDPOINT_BACKEND" "$REMOTE_ENDPOINT_TARGET" "$REMOTE_ENDPOINT_META"
+  local state
+  state=$(remote_agent_state "$REMOTE_ENDPOINT_BACKEND" "$REMOTE_ENDPOINT_TARGET" "$REMOTE_ENDPOINT_META")
+  if [ "$state" != missing ] && fm_backend_codex_hook_review "$REMOTE_ENDPOINT_BACKEND" "$REMOTE_ENDPOINT_TARGET" \
+      "$(fm_meta_get "$REMOTE_ENDPOINT_META" harness)"; then
+    printf 'hook_review_target=%s\n' "$REMOTE_ENDPOINT_TARGET" >&2
+    state=alive
+  fi
+  printf '%s\n' "$state"
 }
 
 print_route() { # <id>
@@ -244,7 +251,7 @@ cmd_route() {
 
 cmd_launch() {
   local id=$1 harness=$2 model=$3 effort=$4 selected_backend=$5 traceparent=${6:-}
-  local current meta out
+  local current meta out rc=0
   local -a launch_env
 
   validate_id "$id"
@@ -279,6 +286,12 @@ cmd_launch() {
       die "$REMOTE_ENDPOINT_ERROR"
     fi
     current=$(remote_agent_state "$REMOTE_ENDPOINT_BACKEND" "$REMOTE_ENDPOINT_TARGET" "$REMOTE_ENDPOINT_META")
+    if [ "$current" != missing ] && fm_backend_codex_hook_review "$REMOTE_ENDPOINT_BACKEND" "$REMOTE_ENDPOINT_TARGET" \
+        "$(fm_meta_get "$REMOTE_ENDPOINT_META" harness)"; then
+      print_route "$id"
+      printf 'hook_review=1\n'
+      return 78
+    fi
     case "$current" in
       alive)
         print_route "$id"
@@ -308,7 +321,8 @@ cmd_launch() {
     remote_herdr_session_resolve || die "no SHA-256 tool resolves to name the Herdr session for code root $FM_ROOT"
     launch_env=("HERDR_SESSION=$REMOTE_HERDR_SESSION" "${launch_env[@]}")
   fi
-  if ! out=$(env "${launch_env[@]}" "$SCRIPT_DIR/fm-spawn.sh" "${ARGS[@]}" 2>&1); then
+  out=$(env "${launch_env[@]}" "$SCRIPT_DIR/fm-spawn.sh" "${ARGS[@]}" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 78 ]; then
     [ -z "$out" ] || printf '%s\n' "$out" >&2
     die "remote host-local secondmate launch failed"
   fi
@@ -318,6 +332,8 @@ cmd_launch() {
   # local unix:// server endpoint.
   remote_endpoint_require "$id"
   print_route "$id"
+  [ "$rc" -ne 78 ] || printf 'hook_review=1\n'
+  return "$rc"
 }
 
 # Restart the second-mate agent this host runs, by executing the ORDINARY local
@@ -361,7 +377,9 @@ cmd_relaunch() {
     FM_CONFIG_OVERRIDE="$TARGET_HOME/config" FM_SKIP_SECONDMATE_INHERIT=1
     FM_SKIP_SECONDMATE_SYNC=1)
   [ "$REMOTE_ENDPOINT_BACKEND" != herdr ] || relaunch_env=("HERDR_SESSION=$REMOTE_HERDR_SESSION" "${relaunch_env[@]}")
-  env "${relaunch_env[@]}" "$SCRIPT_DIR/fm-control.sh" "${control_args[@]}"
+  local rc=0
+  env "${relaunch_env[@]}" "$SCRIPT_DIR/fm-control.sh" "${control_args[@]}" || rc=$?
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 78 ] || return "$rc"
   # A parent tracking this route needs the identity the relaunch actually
   # produced, not the one it asked for, so it can republish its own record the
   # same way cmd_launch's caller already does. Reading it back from the
@@ -369,6 +387,8 @@ cmd_relaunch() {
   # values - is what makes that record correct even when relaunch resolved
   # "default" against a configured pin this call never saw.
   print_route "$id"
+  [ "$rc" -ne 78 ] || printf 'hook_review=1\n'
+  return "$rc"
 }
 
 cmd_send_body() {

@@ -65,6 +65,23 @@ FM_SM_LIVE_LIB_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$FM_SM_LIVE_LIB_DIR/fm-timeout-lib.sh"
 
+# Exit 78 identifies a published endpoint waiting for Codex hook review.
+# A remote launch/relaunch carries its normal route block with hook_review=1.
+fm_secondmate_hook_review_message() {  # <id> <target>
+  printf 'secondmate %s pane %s: Codex hook-trust screen is waiting (Hooks need review)\n' "$1" "$2"
+}
+
+fm_secondmate_hook_review_status() {  # <id> <target>
+  local message
+  message=$(fm_secondmate_hook_review_message "$1" "$2")
+  local file="$STATE/$1.status" last=''
+  [ ! -f "$file" ] || last=$(tail -n 1 "$file")
+  if [[ "$last" != "blocked [at="*"]: $message" ]]; then
+    printf 'blocked [at=%s]: %s\n' "$(date +%s)" "$message" >> "$file" || return 1
+  fi
+  printf '%s\n' "$message"
+}
+
 # Per-task probe+kill+relaunch serialization. A busy lock means another
 # supervisor (the other sweep, or a racing tick) is mid-episode on this mate;
 # callers skip and let that episode finish rather than probe a moving target.
@@ -121,7 +138,7 @@ fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs>
 #
 # Read-only probe of one registered secondmate's recorded endpoint. Populates:
 #
-#   FM_SM_LIVE_STATUS  silent | alive | relaunchable | skipped
+#   FM_SM_LIVE_STATUS  silent | alive | hook-review | relaunchable | skipped
 #   FM_SM_LIVE_STATE   the raw classifier/state word
 #   FM_SM_LIVE_KILL    1 when relaunch must first kill a confirmed-dead local
 #                      endpoint (its shell husk occupies the name)
@@ -143,7 +160,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
   local meta=$1 id=$2 mode=$3
   FM_SM_LIVE_STATUS=skipped FM_SM_LIVE_STATE=unknown FM_SM_LIVE_KILL=0 FM_SM_LIVE_RESUME=0
   FM_SM_LIVE_CAUSE='' FM_SM_LIVE_WHERE='' FM_SM_LIVE_REASON='' FM_SM_LIVE_LINE=''
-  local window harness remote_host remote_rc out agent_state readiness_reason route_out remote_backend expected_remote_backend
+  local window harness remote_host remote_rc out agent_state readiness_reason route_out remote_backend expected_remote_backend hook_target
   window=$(fm_meta_get "$meta" window)
   [ -n "$window" ] || { FM_SM_LIVE_STATUS=silent; return 0; }
   harness=$(fm_meta_get "$meta" harness)
@@ -169,7 +186,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
         return 0
       fi
     fi
-    if out=$("$FM_SM_LIVE_LIB_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh state "$id" < /dev/null 2>/dev/null); then
+    if out=$("$FM_SM_LIVE_LIB_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh state "$id" < /dev/null 2>&1); then
       remote_rc=0
     else
       remote_rc=$?
@@ -182,10 +199,20 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
       FM_SM_LIVE_REASON="remote endpoint probe unreadable on $remote_host"
       return 0
     fi
-    agent_state=$(printf '%s\n' "$out" | tail -1)
+    # The remote job relay sends stdout before stderr, including the modal detail.
+    agent_state=$(printf '%s\n' "$out" | awk '
+      /^(alive|dead|missing|ambiguous|unreadable|unverified)$/ { state = $0 }
+      END { print (state != "" ? state : $0) }
+    ')
     FM_SM_LIVE_STATE=$agent_state
     case "$agent_state" in
       alive)
+        hook_target=$(printf '%s\n' "$out" | sed -n 's/^hook_review_target=//p' | tail -1)
+        if [ -n "$hook_target" ]; then
+          FM_SM_LIVE_STATUS=hook-review
+          FM_SM_LIVE_WHERE=$hook_target
+          return 0
+        fi
         if [ "$mode" = full ]; then
           if route_out=$("$FM_SM_LIVE_LIB_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh route "$id" < /dev/null 2>/dev/null); then
             remote_rc=0
@@ -243,6 +270,11 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
       ;;
   esac
   FM_SM_LIVE_STATE=$agent_state
+  if [ "$agent_state" != missing ] && fm_backend_codex_hook_review "$backend" "$target" "$harness"; then
+    FM_SM_LIVE_STATUS=hook-review
+    FM_SM_LIVE_WHERE=$target
+    return 0
+  fi
   case "$agent_state" in
     alive)
       FM_SM_LIVE_STATUS=alive

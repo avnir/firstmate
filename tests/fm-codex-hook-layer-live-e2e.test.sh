@@ -473,6 +473,44 @@ PY
   [ "$status" -eq 0 ] || fail "codex $CODEX_VERSION: installed SessionStart harness detection regression failed"
 }
 
+test_installed_codex_hook_review_is_visible() (
+  fm_live_gate default-on FM_CODEX_HOOK_REVIEW_LIVE codex tmux
+  # shellcheck source=bin/fm-backend.sh
+  . "$ROOT/bin/fm-backend.sh"
+  local lab="$TMP_ROOT/hook-review" socket="fm-hook-review-$$"
+  tmux() { command tmux -L "$socket" "$@"; }
+  mkdir -p "$lab/codex" "$lab/work"
+  cat > "$lab/codex/config.toml" <<EOF
+model = "fixture"
+model_provider = "fixture"
+[model_providers.fixture]
+name = "Offline fixture"
+base_url = "http://127.0.0.1:1/v1"
+wire_api = "responses"
+requires_openai_auth = false
+[projects."$lab/work"]
+trust_level = "trusted"
+[features]
+hooks = true
+EOF
+  printf '%s\n' '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"true"}]}]}}' > "$lab/codex/hooks.json"
+  trap 'tmux kill-server 2>/dev/null || true' EXIT
+  tmux -f /dev/null new-session -d -s hook-review -x 100 -y 30 -c "$lab/work" \
+    env -i "PATH=$PATH" "HOME=$lab" "CODEX_HOME=$lab/codex" TERM=screen-256color DISABLE_AUTOUPDATER=1 codex \
+    || fail "$CODEX_VERSION: could not start isolated hook-review session"
+  local poll
+  for ((poll=0; poll<60; poll++)); do
+    if fm_backend_codex_hook_review tmux hook-review codex; then
+      pass "$CODEX_VERSION: detected the visible Hooks need review modal in isolated tmux"
+      return 0
+    fi
+    sleep 0.2
+  done
+  tmux capture-pane -p -t hook-review >&2 || true
+  fail "$CODEX_VERSION: isolated pane never matched the hook-review screen"
+)
+
+test_installed_codex_hook_review_is_visible || fail "$CODEX_VERSION: live hook-review guard failed"
 test_installed_codex_still_reports_the_hook_feature
 test_installed_codex_accepts_requested_hook_disablement_for_the_captured_crewmate_launch
 test_installed_codex_accepts_the_stop_wrapper_and_rejects_invalid_output

@@ -873,6 +873,17 @@ It captures the launch `bin/fm-spawn.sh` actually builds and confirms that the i
 It does not claim that a managed policy cannot re-enable hooks after launch.
 The portable half, `tests/fm-spawn-dispatch-profile.test.sh`, pins the requested hook-disablement flag for crewmates and its omission for secondmates, which run primary sessions on this repository's own project hooks.
 
+On 2026-12-04, an isolated macOS arm64 tmux session with one untrusted fixture hook reproduced the modal on codex-cli 0.172.0.
+Refresh the visible-screen check with `FM_CODEX_HOOK_REVIEW_LIVE=1 bash bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh`.
+
+```text
+ok - codex-cli 0.172.0: detected the visible Hooks need review modal in isolated tmux
+```
+
+The matcher uses viewport-only captures on pane-backed Codex secondmates running on tmux, Zellij, Herdr, and Rex.
+The test exercises tmux with installed Codex, while the fake-pane and remote route tests cover parent reporting without starting a remote backend.
+T3 Code has no terminal viewport.
+
 ### Stop response parsing
 
 Verified 2026-11-03 on Linux x86_64 with codex-cli 0.162.1.

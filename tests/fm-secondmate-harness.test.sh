@@ -621,6 +621,7 @@ case "${1:-}" in
     printf '%s\n' "$name" > "$window_file"
     ;;
   kill-window) : > "$window_file" ;;
+  capture-pane) printf '%s\n' "${FM_TEST_CODEX_SCREEN:-}" ;;
 esac
 exit 0
 SH
@@ -664,7 +665,7 @@ spawn_secondmate() {
     FM_STATE_OVERRIDE="$world/home/state" FM_DATA_OVERRIDE="$world/home/data" \
     FM_PROJECTS_OVERRIDE="$world/home/projects" FM_CONFIG_OVERRIDE="$world/home/config" \
     FM_SPAWN_NO_GUARD=1 \
-    "$ROOT/bin/fm-spawn.sh" "${spawn_args[@]}" >/dev/null 2>&1 || true
+    "$ROOT/bin/fm-spawn.sh" "${spawn_args[@]}" >"${FM_TEST_SPAWN_OUTPUT:-/dev/null}" 2>&1
 }
 
 meta_harness() { grep '^harness=' "$1" 2>/dev/null | tail -1 | cut -d= -f2-; }
@@ -707,6 +708,22 @@ test_spawn_split_and_inherit() {
     fail "split: a secondmate spawned under an opted-out primary still runs the supervision host"
   fi
   pass "B2 spawn: secondmate runs the secondmate harness; its home inherits declared config"
+}
+
+test_spawn_reports_codex_hook_review() {
+  local w="$TMP_ROOT/spawn-hook-review" rc=0 out
+  mkdir -p "$w/home/config"
+  printf 'codex\n' > "$w/home/config/secondmate-harness"
+  make_seeded_home "$w/sm" sm
+  FM_TEST_CODEX_SCREEN=$'Hooks need review\n  2. Trust all and continue' \
+    FM_TEST_SPAWN_OUTPUT="$w/spawn.out" spawn_secondmate "$w" sm "$w/sm" || rc=$?
+  out=$(cat "$w/spawn.out")
+  expect_code 78 "$rc" "hook review must prevent a successful launch: $out"
+  assert_not_contains "$out" 'spawned sm' "blocked launch must not report success"
+  assert_contains "$out" 'secondmate sm pane firstmate:fm-sm: Codex hook-trust screen is waiting' "launch diagnostic must identify the pane"
+  assert_grep 'Codex hook-trust screen is waiting' "$w/home/state/sm.status" "parent must receive a blocked status"
+  [ -f "$w/home/state/sm.meta" ] || fail "the blocked pane must stay recorded"
+  pass "Codex hook review blocks spawn and preserves the pane for the parent"
 }
 
 # Backward-compat: secondmate-harness absent -> the secondmate launches on the
@@ -2977,6 +2994,7 @@ test_secondmate_legacy_pin_file_is_never_refused
 test_pi_signed_detection_and_session_lock_identity
 test_dash_leading_process_names_are_basename_operands
 test_propagate_lib
+test_spawn_reports_codex_hook_review
 test_spawn_split_and_inherit
 test_spawn_backward_compat_crew_fallback
 test_spawn_bare_backward_compat

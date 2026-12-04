@@ -1290,6 +1290,12 @@ do_relaunch() {
       die "the replacement agent for $ID was launched, but task $ID's republished record no longer passes endpoint validation (the refusal above names the row), so this transaction cannot say which endpoint to confirm it on; reconcile $META before any further control action"
     fi
   else
+    local spawn_rc=$?
+    if [ "$KIND" = secondmate ] && [ "$spawn_rc" = 78 ]; then
+      journal_write blocked:hook-review "${CHECKPOINT_LINES[@]}" "$note_line"
+      RELAUNCH_ACTIVE=0
+      return 78
+    fi
     [ "$(fm_meta_get "$META" control_relaunch_tx)" != "$RELAUNCH_TX" ] \
       || RELAUNCH_META_PUBLISHED=1
     die "the replacement agent for $ID could not be launched on $TARGET_HARNESS"
