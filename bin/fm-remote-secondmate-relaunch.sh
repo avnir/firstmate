@@ -16,8 +16,9 @@
 # the confirmed harness, model, and effort back out of the endpoint's own
 # route report - the same read-back-from-the-endpoint shape bin/fm-spawn.sh
 # already uses when it first records a remote route - and republishes this
-# home's own metadata to match. A failed or refused relaunch leaves this
-# parent's record untouched.
+# home's own metadata to match. A replacement waiting for Codex hook review
+# also has a confirmed route. Republish it, alert this parent, and exit 78.
+# Other failed or refused relaunches leave this parent's record untouched.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -27,6 +28,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 
 # shellcheck source=bin/fm-backend.sh
 . "$SCRIPT_DIR/fm-backend.sh"
+# shellcheck source=bin/fm-secondmate-liveness-lib.sh
+. "$SCRIPT_DIR/fm-secondmate-liveness-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 
@@ -46,25 +49,29 @@ REMOTE_HOST=$(fm_meta_get "$META" remote_host)
 [ -n "$REMOTE_HOST" ] \
   || die "task $ID is not a remotely placed secondmate; use bin/fm-control.sh $ID relaunch instead"
 
+rc=0
 RELAUNCH_OUT=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh \
-  relaunch "$ID" "$HARNESS" "$MODEL" "$EFFORT" </dev/null 2>&1) || {
-  rc=$?
+  relaunch "$ID" "$HARNESS" "$MODEL" "$EFFORT" </dev/null 2>&1) || rc=$?
+if [ "$rc" -eq 0 ]; then
+  printf '%s\n' "$RELAUNCH_OUT"
+elif [ "$rc" -ne 78 ] || ! grep -qx 'hook_review=1' <<< "$RELAUNCH_OUT"; then
   printf '%s\n' "$RELAUNCH_OUT" >&2
   exit "$rc"
-}
-printf '%s\n' "$RELAUNCH_OUT"
+fi
 
 # The confirmed identity comes from the route block the host prints after a
-# successful relaunch, never from the human-readable "relaunched ..." summary
+# confirmed replacement, never from the human-readable "relaunched ..." summary
 # line: a relaunch onto "default" prints that literal word there, while the
 # endpoint's own record - and this parent's, to match it - store an empty
 # field for "no explicit pin".
 [ "$(printf '%s\n' "$RELAUNCH_OUT" | sed -n 's/^schema=//p' | tail -1)" \
   = fm-remote-secondmate-control.v1 ] \
   || die "the host relaunched $ID but reported no route confirmation to record"
+NEW_TARGET=$(printf '%s\n' "$RELAUNCH_OUT" | sed -n 's/^target=//p' | tail -1)
 NEW_HARNESS=$(printf '%s\n' "$RELAUNCH_OUT" | sed -n 's/^harness=//p' | tail -1)
 NEW_MODEL=$(printf '%s\n' "$RELAUNCH_OUT" | sed -n 's/^model=//p' | tail -1)
 NEW_EFFORT=$(printf '%s\n' "$RELAUNCH_OUT" | sed -n 's/^effort=//p' | tail -1)
+[ "$rc" -ne 78 ] || [ -n "$NEW_TARGET" ] || die "the hook-review route carried no target"
 [ -n "$NEW_HARNESS" ] || die "the host's route confirmation carried no harness to record"
 
 META_LOCK=$(fm_meta_lock_path "$META") || die "metadata lock path is invalid for $ID"
@@ -88,9 +95,15 @@ META_TMP=$(mktemp "$STATE/.fm-remote-relaunch-meta.XXXXXX") || {
 while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
     harness=*|model=*|effort=*) ;;
+    remote_target=*) printf 'remote_target=%s\n' "${NEW_TARGET:-${line#*=}}" >> "$META_TMP" ;;
     *) printf '%s\n' "$line" >> "$META_TMP" ;;
   esac
 done < "$META"
 chmod 0600 "$META_TMP"
 mv -f -- "$META_TMP" "$META"
 fm_lock_release "$META_LOCK"
+
+if [ "$rc" = 78 ]; then
+  fm_secondmate_hook_review_status "$ID" "$NEW_TARGET" >&2
+  exit 78
+fi

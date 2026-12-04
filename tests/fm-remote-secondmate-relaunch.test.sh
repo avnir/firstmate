@@ -83,15 +83,24 @@ case "$FM_FAKE_RELAUNCH_MODE" in
     effort=medium
     ;;
 esac
-printf 'relaunched %s harness=%s from=pi model=%s effort=%s backend=herdr endpoint=fm-remote:w1:p1 worktree=/srv/fm-home\n' \
-  "$id" "$harness" "$model" "$effort"
+target=fm-remote:w1:p1
+if [ "$FM_FAKE_RELAUNCH_MODE" = hook-review ]; then
+  target=fm-remote:w1:p2
+else
+  printf 'relaunched %s harness=%s from=pi model=%s effort=%s backend=herdr endpoint=%s worktree=/srv/fm-home\n' \
+    "$id" "$harness" "$model" "$effort" "$target"
+fi
 printf 'schema=fm-remote-secondmate-control.v1\n'
 printf 'backend=herdr\n'
-printf 'target=fm-remote:w1:p1\n'
+printf 'target=%s\n' "$target"
 printf 'herdr_session=fm-remote\n'
 printf 'harness=%s\n' "$harness"
 printf 'model=%s\n' "$model"
 printf 'effort=%s\n' "$effort"
+if [ "$FM_FAKE_RELAUNCH_MODE" = hook-review ]; then
+  printf 'hook_review=1\n'
+  exit 78
+fi
 SH
 chmod +x "$FAKEBIN/fake-ssh"
 
@@ -188,5 +197,14 @@ expect_code 0 "$RC" "a confirmed remote relaunch should succeed with an armed PR
 fm_pr_poll_artifacts_valid "$HOME_DIR/state" ios "$ROOT/bin/fm-pr-poll.sh" \
   || fail "a remote relaunch broke PR poll authentication by writing harness/model/effort after pr="
 pass "a remote relaunch keeps an already-armed PR poll authenticating"
+
+reset_meta
+OUT=$(FM_FAKE_RELAUNCH_MODE=hook-review run_relaunch ios codex gpt-6 high); RC=$?
+expect_code 78 "$RC" "hook review must be a blocked relaunch: $OUT"
+assert_contains "$OUT" "secondmate ios pane fm-remote:w1:p2: Codex hook-trust screen is waiting" "blocked relaunch must name the new pane"
+assert_grep 'Codex hook-trust screen is waiting' "$HOME_DIR/state/ios.status" "the parent must receive the blocked status"
+assert_grep 'harness=codex' "$HOME_DIR/state/ios.meta" "record must name the replacement harness"
+assert_grep 'remote_target=fm-remote:w1:p2' "$HOME_DIR/state/ios.meta" "record must name the replacement pane"
+pass "remote relaunch reports hook review and preserves the replacement route"
 
 echo "ALL TESTS PASSED"

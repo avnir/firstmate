@@ -1550,6 +1550,20 @@ fm_backend_visible_capture() {  # <backend> <target> [expected-label]
   "fm_backend_${backend}_visible_capture" "$@"
 }
 
+# Match Codex's visible hook review using either the heading and choice or the
+# choice and footer, so a clipped viewport can still expose the blocker.
+fm_backend_codex_hook_review() {  # <backend> <target> <harness>
+  [ "$3" = codex ] && fm_backend_visible_capture_supported "$1" || return 1
+  local screen
+  screen=$(fm_backend_visible_capture "$1" "$2" 2>/dev/null) || return 1
+  printf '%s\n' "$screen" | LC_ALL=C awk '
+    /^[ \t]*Hooks need review[ \t\r]*$/ { heading = 1 }
+    /^[ \t]*(› |> )?2\. Trust all and continue[ \t\r]*$/ { choice = 1 }
+    /[^ \t\r]/ { last = $0 }
+    END { exit !(choice && (heading || last ~ /^[ \t]*enter confirm .* esc skip[ \t\r]*$/)) }
+  '
+}
+
 # fm_backend_send_key: one backend-supported named special key.
 fm_backend_send_key() {  # <backend> <target> <key> [expected-label]
   local backend=$1

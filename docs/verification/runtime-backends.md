@@ -891,6 +891,17 @@ ok - codex codex-cli 0.172.0: real event classifies as unknown (Codex hook brows
 `tests/fm-composer-lib.test.sh` covers the captured rows, ordinary composers, and the case where a draft may remain behind the overlay.
 `tests/fm-control-relaunch.test.sh` verifies the operator-facing refusal and absence of terminal input through a simulated Herdr endpoint, not a live Herdr lifecycle action.
 
+On 2026-12-04, an isolated macOS arm64 tmux session with one untrusted fixture hook reproduced the modal on codex-cli 0.172.0.
+Refresh the visible-screen check with `FM_CODEX_HOOK_REVIEW_LIVE=1 bash bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh`.
+
+```text
+ok - codex-cli 0.172.0: detected the visible Hooks need review modal in isolated tmux
+```
+
+The matcher uses viewport-only captures on pane-backed Codex secondmates running on tmux, Zellij, Herdr, and Rex.
+The test exercises tmux with installed Codex, while the fake-pane and remote route tests cover parent reporting without starting a remote backend.
+T3 Code has no terminal viewport.
+
 ### Stop response parsing
 
 Verified 2026-11-03 on Linux x86_64 with codex-cli 0.162.1.

@@ -289,6 +289,7 @@ case "${1:-}" in
       done
     fi
     exit 0 ;;
+  capture-pane) printf '%s\n' "${FM_TEST_CODEX_SCREEN:-}"; exit 0 ;;
   display-message)
     for a in "$@"; do
       case "$a" in
@@ -796,6 +797,7 @@ EOF
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${FM_FAKE_SSH_LOG:?}"
 [ -z "${FM_FAKE_REMOTE_REPLY:-}" ] || printf '%s\n' "$FM_FAKE_REMOTE_REPLY"
+[ -z "${FM_FAKE_REMOTE_DETAIL:-}" ] || printf '%s\n' "$FM_FAKE_REMOTE_DETAIL" >&2
 exit "${FM_FAKE_REMOTE_RC:-0}"
 SH
   chmod +x "$fakebin/ssh"
@@ -844,7 +846,11 @@ test_remote_poll_probe_maps_states() {
   [ "$out" = 'skipped|bogus|0|||remote endpoint returned an invalid state' ] \
     || fail "an invalid remote reply must preserve the endpoint, got: $out"
 
-  [ "$(wc -l < "$w/ssh.log" | tr -d ' ')" -eq 6 ] \
+  out=$(probe_remote "$w" poll FM_FAKE_REMOTE_REPLY=alive FM_FAKE_REMOTE_DETAIL=hook_review_target=fm-remote:w1:p2)
+  [ "$out" = 'hook-review|alive|0||fm-remote:w1:p2|' ] \
+    || fail "a modal detail relayed after the state should name the blocked pane, got: $out"
+
+  [ "$(wc -l < "$w/ssh.log" | tr -d ' ')" -eq 7 ] \
     || fail "each poll-mode probe should spend exactly one remote state call: $(cat "$w/ssh.log")"
   pass "poll probe: remote states map to the same contract as local, one call each"
 }
@@ -1015,6 +1021,25 @@ test_remote_full_probe_legacy_record_defaults_herdr() {
   pass "full probe: a record without remote_backend stays a herdr route"
 }
 
+test_sweep_reports_codex_hook_review() {
+  local w fb tmuxfb log out screen
+  w=$(new_world sweep-hook-review)
+  add_sm_home "$w" sm1 firstmate:fm-sm1 codex
+  fb=$(make_toolchain "$w"); tmuxfb=$(make_liveness_tmux "$w")
+  log="$w/calls.log"; : > "$log"
+
+  screen=$'  2. Trust all and continue\n\n  enter confirm · esc skip'
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" codex "$log" FM_TEST_CODEX_SCREEN="$screen")
+  assert_contains "$out" 'secondmate sm1 pane firstmate:fm-sm1: Codex hook-trust screen is waiting' "liveness must name the modal"
+  [ ! -s "$log" ] || fail "liveness touched the blocked endpoint: $(cat "$log")"
+  assert_grep 'Codex hook-trust screen is waiting' "$w/home/state/sm1.status" "liveness must publish a parent status"
+
+  out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" codex "$log" FM_TEST_CODEX_SCREEN=$'Notes: Hooks need review\n  2. Trust all and continue\n› Ask Codex')
+  assert_not_contains "$out" 'Codex hook-trust screen is waiting' "ordinary text must not count as a visible modal"
+  pass "liveness sees clipped Codex hook review and leaves the endpoint alone"
+}
+
+test_sweep_reports_codex_hook_review
 test_tmux_agent_state_classifies
 test_tmux_agent_state_rejects_malformed_targets_before_probe
 test_herdr_agent_state_preserves_husk_classifier
