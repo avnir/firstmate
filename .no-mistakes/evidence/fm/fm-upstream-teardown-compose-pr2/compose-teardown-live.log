@@ -1,0 +1,42 @@
+=== S1: unconfigured home leaves the worktree's Compose stack running
+worktree: /private/var/folders/sb/68gxx0z14tn8brkq3t3npvvc0000gn/T/fm-compose-live.3H6AwE/unconf/wt
+before:
+fmlive-unconf-db-1 running
+fmlive-unconf-job-1 running
+fmlive-unconf-web-1 running
+teardown task-x1 complete (window firstmate:fm-task-x1, worktree /private/var/folders/sb/68gxx0z14tn8brkq3t3npvvc0000gn/T/fm-compose-live.3H6AwE/unconf/wt)
+Backlog: task-x1 just finished (this home keeps no markdown backlog at /private/var/folders/sb/68gxx0z14tn8brkq3t3npvvc0000gn/T/fm-compose-live.3H6AwE/unconf/data/backlog.md). Update /private/var/folders/sb/68gxx0z14tn8brkq3t3npvvc0000gn/T/fm-compose-live.3H6AwE/unconf/data/backlog.md - move task-x1 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+teardown exit=0
+after:
+fmlive-unconf-db-1 running
+fmlive-unconf-job-1 exited
+fmlive-unconf-web-1 running
+meta removed (teardown completed)
+
+=== S2: config/teardown-compose stops only running containers of the worktree's stack, teardown completes
+before:
+fmlive-conf-db-1 paused
+fmlive-conf-job-1 exited
+fmlive-conf-web-1 running
+teardown task-x1 complete (window firstmate:fm-task-x1, worktree /private/var/folders/sb/68gxx0z14tn8brkq3t3npvvc0000gn/T/fm-compose-live.3H6AwE/conf/wt)
+Backlog: task-x1 just finished (this home keeps no markdown backlog at /private/var/folders/sb/68gxx0z14tn8brkq3t3npvvc0000gn/T/fm-compose-live.3H6AwE/conf/data/backlog.md). Update /private/var/folders/sb/68gxx0z14tn8brkq3t3npvvc0000gn/T/fm-compose-live.3H6AwE/conf/data/backlog.md - move task-x1 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+teardown exit=0
+after:
+fmlive-conf-db-1 exited
+fmlive-conf-job-1 exited
+fmlive-conf-web-1 exited
+meta removed (teardown completed)
+
+=== S3 (adversarial): Compose project also has a container outside the worktree -> refused even with --force, nothing stopped
+before:
+fmlive-mixed-foreign running
+fmlive-mixed-web-1 running
+REFUSED: Compose project fmlive-mixed has a container outside worker worktree /private/var/folders/sb/68gxx0z14tn8brkq3t3npvvc0000gn/T/fm-compose-live.3H6AwE/mixed/wt (3481d9efcf8075fdfeedafe61830aa98542ae24f5e7f7585cc472981981770bc).
+teardown exit=1
+after:
+fmlive-mixed-foreign running
+fmlive-mixed-web-1 running
+task state retained (worktree, branch, meta)
+
+=== S4: operator's unrelated containers untouched
+operator running set unchanged: platform-mailpit platform-postgres platform-valkey takti-app-1 takti-node-1 takti-queue-1 takti-scheduler-1 traefik
