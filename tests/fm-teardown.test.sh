@@ -994,6 +994,42 @@ test_local_only_landed_check_uses_recorded_base_branch() {
   pass "local-only landed check reads the recorded base branch, not the clone's default-branch record"
 }
 
+test_teardown_removes_worker_compose_data_only_when_safe() {
+  local case_dir dirty
+  for dirty in 0 1; do
+    case_dir=$(make_case "compose-data-$dirty")
+    write_meta "$case_dir" local-only ship
+    printf '%s\n' 'database-container=pg' > "$case_dir/config/teardown-compose"
+    cat > "$case_dir/fakebin/docker" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *"compose.project.working_dir=$FM_FAKE_DOCKER_DIR --format "*) printf '%s\n' app_task app_main ;;
+  "ps "*compose.project=app_task*) echo 'c1 exited' ;;
+  "ps "*) ;;
+  inspect*) echo "$FM_FAKE_DOCKER_DIR" ;;
+  "volume ls"*app_task) echo vol1 ;;
+  "network ls"*app_task) echo net1 ;;
+  *" ls "*) ;;
+  *) echo "$*" >> "$FM_FAKE_DOCKER_LOG" ;;
+esac
+SH
+    [ "$dirty" = 0 ] || echo unlanded > "$case_dir/wt/unlanded.txt"
+    if FM_FAKE_DOCKER_DIR="$case_dir/wt" FM_FAKE_DOCKER_LOG="$case_dir/docker.log" \
+      run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"; then
+      [ "$dirty" = 0 ] || fail "teardown accepted unlanded work"
+    else
+      [ "$dirty" = 1 ] || fail "Compose data teardown failed: $(cat "$case_dir/stderr")"
+    fi
+    if [ "$dirty" = 1 ]; then
+      [ ! -e "$case_dir/docker.log" ] || fail "refused teardown deleted data"
+    else
+      [ "$(sed 's/ sh -c .* sh / /' "$case_dir/docker.log")" = "$(printf '%s\n' 'exec pg app_task' 'rm -f c1' 'volume rm vol1' 'network rm net1')" ] \
+        || fail "unexpected Compose removal: $(cat "$case_dir/docker.log")"
+    fi
+  done
+  pass "teardown removes worker Compose data only after the safety proof"
+}
+
 test_teardown_stops_only_worker_compose_containers() {
   local case_dir rc head
   case_dir=$(make_case unconfigured-compose)
@@ -6939,6 +6975,7 @@ test_local_only_truly_unpushed_refuses
 test_local_only_merged_to_local_main_allows
 test_local_only_landed_check_uses_recorded_base_branch
 test_teardown_stops_only_worker_compose_containers
+test_teardown_removes_worker_compose_data_only_when_safe
 test_teardown_refuses_compose_shutdown_worktree_write
 test_teardown_leaves_the_merge_cleanup_request_to_its_cleanup
 test_landed_on_other_origin_branch_with_stale_refs_allows
