@@ -2935,6 +2935,7 @@ test_codex_permission_modes() {
         assert_not_contains "$launch" '--ask-for-approval' "default must not add an approval flag"
       fi
       if [ "$kind" = secondmate ]; then
+        flags=${flags/#codex /codex --no-daemon }
         assert_not_contains "$launch" '--disable hooks' "secondmate must retain primary hooks"
         assert_not_contains "$launch" 'notify=' "secondmate must retain its own turn-end wiring"
       else
