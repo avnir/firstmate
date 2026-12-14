@@ -3785,6 +3785,16 @@ watcher_waited() {  # <command...>
     fm_capture_output_cleanup
     return 2
   fi
+  if [ "${FM_WATCH_FOREGROUND_CHECKPOINT:-0}" = 1 ] && [ "$1" = fm_backend_wait_transition ]; then
+    while kill -0 "$FM_ACTIVE_CHECK_PID" 2>/dev/null; do
+      if checkpoint_wake_pending; then
+        fm_active_check_stop || exit 1
+        fm_capture_output_cleanup
+        return 1
+      fi
+      sleep 0.5
+    done
+  fi
   wait "$FM_ACTIVE_CHECK_PID"
   rc=$?
   FM_ACTIVE_CHECK_PID=
@@ -3968,19 +3978,41 @@ EOF
   return 0
 }
 
+# Only a hint to resume the normal locked scan. An already announced queue
+# must not turn a foreground checkpoint into a busy loop.
+checkpoint_wake_pending() {
+  local FM_RECOVERY_MARKER_TOKEN
+  [ -s "$FM_WAKE_QUEUE" ] || return 1
+  ! fm_recovery_marker_read "$WATCHER_DOWNTIME_MARKER" || [[ $FM_RECOVERY_MARKER_TOKEN = pending:downtime:* ]]
+}
+
+poll_sleep() {
+  local left=$1
+  if [ "${FM_WATCH_FOREGROUND_CHECKPOINT:-0}" = 1 ]; then
+    while [ "$left" -gt 1 ] 2>/dev/null; do
+      checkpoint_wake_pending && return 0
+      sleep 1
+      left=$((10#$left - 1))
+    done
+  fi
+  sleep "$left"
+}
+
 # event_wait_or_sleep: the terminal wait of each supervision cycle. For a home
 # with push-capable windows (herdr, rex), it replaces the blind `sleep POLL` with a
 # bounded wait on the backend's native transition stream, so a crew going
 # `blocked` wakes the supervisor sub-second instead of after the stale-pane
 # wedge timer. For every other home - no push-capable window, backend not
-# capable, or the event path proven unreliable this process - it sleeps POLL,
-# byte-for-byte today's behavior. The poll loop above still runs every cycle, so
+# capable, or the event path proven unreliable this process - it sleeps POLL.
+# Foreground checkpoints break either wait for queued work or a due check
+# without running a full fleet scan every second. The poll loop still runs every cycle, so
 # this only ever SHORTENS latency; it can never drop an escalation (the poll
 # loop is the permanent fail-closed backstop). This preserves the single live
 # supervision cycle: the reader is a short-lived subprocess of THIS watcher, not
 # a second watcher, so every guard/beacon/arm/turn-end mechanism is unchanged.
-event_wait_or_sleep() {
+event_wait_or_sleep() {  # [heartbeat interval]
   local w b session first_backend="" first_session="" rec rc
+  local delay=$POLL heartbeat=${1:-$HEARTBEAT} remaining
   local windows=() t3_windows=()
   while IFS= read -r w; do
     b=$(window_backend "$w")
@@ -4012,8 +4044,19 @@ event_wait_or_sleep() {
     windows=("${t3_windows[@]}")
   fi
 
+  if [ "${FM_WATCH_FOREGROUND_CHECKPOINT:-0}" = 1 ] && [ "$delay" -gt 1 ] 2>/dev/null; then
+    if [ "$CHECK_INTERVAL" -gt 0 ] 2>/dev/null; then
+      remaining=$((10#$CHECK_INTERVAL - $(age_of "$STATE/.last-check")))
+      [ "$remaining" -ge "$delay" ] || delay=$remaining
+    fi
+    if [ "$heartbeat" -gt 0 ]; then
+      remaining=$((heartbeat - $(age_of "$STATE/.last-heartbeat")))
+      [ "$remaining" -ge "$delay" ] || delay=$remaining
+    fi
+    [ "$delay" -gt 0 ] || return 0
+  fi
   if [ "${#windows[@]}" -eq 0 ]; then
-    sleep "$POLL"
+    poll_sleep "$delay"
     return
   fi
 
@@ -4029,7 +4072,7 @@ event_wait_or_sleep() {
     _event_cap_fails=0
   fi
   if [ "$_event_cap_ok" != 1 ]; then
-    sleep "$POLL"
+    poll_sleep "$delay"
     return
   fi
 
@@ -4038,7 +4081,7 @@ event_wait_or_sleep() {
   fm_wait_tmp_cleanup
   WATCHER_WAIT_TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-watch-wait.XXXXXX") || WATCHER_WAIT_TMP=
   TMPDIR=${WATCHER_WAIT_TMP:-${TMPDIR:-/tmp}} FM_BACKEND_EVENTS_CAPABILITY_CONFIRMED=1 watcher_waited \
-    fm_backend_wait_transition "$first_backend" "$first_session" "$POLL" "$STATE" "${windows[@]}"
+    fm_backend_wait_transition "$first_backend" "$first_session" "$delay" "$STATE" "${windows[@]}"
   rc=$?
   rec=$WATCHER_CAPTURE
   fm_wait_tmp_cleanup
@@ -4053,7 +4096,7 @@ event_wait_or_sleep() {
       # pure polling for the rest of this watcher process.
       _event_cap_fails=$((_event_cap_fails + 1))
       [ "$_event_cap_fails" -ge "$EVENT_CAP_FAIL_MAX" ] && _event_cap_ok=0
-      sleep "$POLL"
+      poll_sleep "$delay"
       ;;
     *)
       # 1: a clean full-budget wait with no actionable edge - the reader already
@@ -4832,7 +4875,7 @@ EOF
   reconcile_overdue_pauses
   pending=$(scan_signals)
   if [ -n "$pending" ]; then
-    sleep "$SIGNAL_GRACE"
+    poll_sleep "$SIGNAL_GRACE"
     reconcile_overdue_pauses
     pending=$(printf '%s\n%s' "$pending" "$(scan_signals)")
     # The final coalesced signal set is the watcher-carried status-change
@@ -5337,5 +5380,5 @@ EOF
   # Terminal wait: a bounded native-event wait for push-capable homes (herdr, rex),
   # else the blind poll sleep. See event_wait_or_sleep.
   watcher_checkpoint
-  event_wait_or_sleep
+  event_wait_or_sleep "$hb"
 done

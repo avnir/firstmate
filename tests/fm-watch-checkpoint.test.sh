@@ -15,11 +15,11 @@ make_home() {
   printf '%s\n' "$home"
 }
 
-wait_for_checkpoint_lock() {
+wait_for_checkpoint_scan() {
   local home=$1 i=0
   while [ "$i" -lt 100 ]; do
     if [ -s "$home/state/.watch.lock/pid" ] \
-      && [ -e "$home/state/.last-watcher-beat" ]; then
+      && [ -e "$home/state/.last-check" ]; then
       return 0
     fi
     sleep 0.05
@@ -230,13 +230,14 @@ test_queue_append_during_checkpoint_still_resurfaces() {
   out="$home/out.txt"
   err="$home/err.txt"
 
-  FM_HOME="$home" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 \
-    "$CHECKPOINT" --seconds 5 >"$out" 2>"$err" &
+  # Append after the first recovery scan, with the next full poll outside the bound.
+  FM_HOME="$home" FM_POLL=30 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=300 \
+    "$CHECKPOINT" --seconds 10 >"$out" 2>"$err" &
   checkpoint_pid=$!
-  wait_for_checkpoint_lock "$home" || {
+  wait_for_checkpoint_scan "$home" || {
     kill "$checkpoint_pid" 2>/dev/null || true
     wait "$checkpoint_pid" 2>/dev/null || true
-    fail "queue-append checkpoint did not take the watcher lock"
+    fail "queue-append checkpoint did not finish its first check sweep"
   }
   append_wake "$home/state" check concurrent 'check: appended during checkpoint' \
     || fail "could not append a durable wake during the checkpoint"
@@ -283,11 +284,13 @@ SH
   FM_HOME="$home" "$ROOT/bin/fm-check-register.sh" env-check >/dev/null \
     || fail "could not register checkpoint custom check"
   status=0
-  FM_HOME="$home" FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 "$CHECKPOINT" --seconds 5 >"$out" 2>"$err" || status=$?
+  # A fresh marker defers the first sweep. Its deadline must beat the long poll.
+  touch "$home/state/.last-check"
+  FM_HOME="$home" FM_POLL=30 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=2 "$CHECKPOINT" --seconds 10 >"$out" 2>"$err" || status=$?
   expect_code 0 "$status" "check checkpoint exit"
   assert_contains "$(cat "$out")" "check:" "check wake was not passed through"
-  assert_contains "$(cat "$out")" "FM_CHECK_INTERVAL=1" "watcher environment was not preserved"
-  pass "checkpoint preserves watcher environment for registered custom checks"
+  assert_contains "$(cat "$out")" "FM_CHECK_INTERVAL=2" "watcher environment was not preserved"
+  pass "checkpoint runs registered checks on schedule with the watcher environment"
 }
 
 test_existing_singleton_watcher_is_not_success() {
@@ -343,6 +346,10 @@ run_host_checkpoint() {  # <home> <kind> [checkpoint args...]; sets STATUS
 test_host_checkpoint_bounds_the_park_by_posture() {
   local home f
   home=$(make_host_home host-bound)
+  FM_CODEX_WATCH_CHECKPOINT='' run_host_checkpoint "$home" boundary
+  assert_contains "$(cat "$home/host-env")" 'park=295' "the default checkpoint must fit inside one five-minute tool wait"
+  FM_CODEX_WATCH_CHECKPOINT=7 run_host_checkpoint "$home" boundary
+  assert_contains "$(cat "$home/host-env")" 'park=7' "the configured checkpoint must override the default"
   run_host_checkpoint "$home" boundary --seconds 5
   expect_code 124 "$STATUS" "a host park that reached its bound is a quiet checkpoint"
   assert_contains "$(cat "$home/out.txt")" "checkpoint: no actionable wake within 5s" "the boundary must read as the ordinary quiet line"
