@@ -238,6 +238,11 @@ if [ "$MODE" = --session-start ]; then
 fi
 
 if [ "$MODE" = --guard ]; then
+  if [ -n "${FM_SECONDMATE_GEN:-}" ]; then
+    # shellcheck source=bin/fm-secondmate-context-lib.sh
+    . "$SCRIPT_DIR/fm-secondmate-context-lib.sh"
+    fm_secondmate_record_stop "$STATE" "$PAYLOAD" || true
+  fi
   if [ -n "$SESSION" ] && capable && [ ! -e "$STATE/.afk" ] \
     && fm_supervision_needed "$STATE"; then
     # Startup grace for the async hook to publish its claim: 50 x 0.2s, about 10s.

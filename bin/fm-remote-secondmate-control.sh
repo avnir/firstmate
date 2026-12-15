@@ -3,7 +3,7 @@
 #
 # Usage:
 #   fm-remote-secondmate-control.sh launch <id> <harness> <model|-> <effort|-> {herdr|rex} [traceparent]
-#   fm-remote-secondmate-control.sh relaunch <id> <harness> <model|default|-> <effort|default|->
+#   fm-remote-secondmate-control.sh relaunch <id> <harness> <model|default|-> <effort|default|-> [--idle-context=<observation>]
 #   fm-remote-secondmate-control.sh state <id>
 #   fm-remote-secondmate-control.sh route <id>
 #   fm-remote-secondmate-control.sh send <id> <message> [fire-and-forget]
@@ -201,12 +201,19 @@ state_value() { # <id>; prints recovery-grade state
     printf 'unverified\n'
     return 0
   fi
-  local state
+  local state observation
   state=$(remote_agent_state "$REMOTE_ENDPOINT_BACKEND" "$REMOTE_ENDPOINT_TARGET" "$REMOTE_ENDPOINT_META")
   if [ "$state" != missing ] && fm_backend_codex_hook_review "$REMOTE_ENDPOINT_BACKEND" "$REMOTE_ENDPOINT_TARGET" \
       "$(fm_meta_get "$REMOTE_ENDPOINT_META" harness)"; then
     printf 'hook_review_target=%s\n' "$REMOTE_ENDPOINT_TARGET" >&2
     state=alive
+  elif [ "$state" = alive ] && [ -f "$TARGET_HOME/state/.secondmate-context" ]; then
+    # Keep stdout a single state word for existing clients.
+    # shellcheck source=bin/fm-secondmate-context-lib.sh
+    . "$SCRIPT_DIR/fm-secondmate-context-lib.sh"
+    if observation=$(fm_secondmate_idle_context "$CONTROL_STATE" "$id" "$TARGET_HOME" 2>/dev/null); then
+      printf 'idle_context=%s\n' "$observation" >&2
+    fi
   fi
   printf '%s\n' "$state"
 }
@@ -369,6 +376,9 @@ cmd_relaunch() {
   [ "$model" != - ] || model=default
   [ "$effort" != - ] || effort=default
   control_args=("$id" relaunch --harness "$harness" --model "$model" --effort "$effort")
+  if [ "$#" -eq 5 ]; then
+    case "$5" in --idle-context=?*) control_args+=("$5") ;; *) usage ;; esac
+  fi
   # The same launch-boundary facts cmd_launch establishes: the endpoint lives
   # in its backend's dedicated session placement, and the parent already owns
   # both convergence legs, so the host-local spawn must not re-sync or
@@ -579,7 +589,7 @@ cmd_retire() {
 
 case "${1:-}" in
   launch) shift; [ "$#" -ge 5 ] && [ "$#" -le 6 ] || usage; cmd_launch "$@" ;;
-  relaunch) shift; [ "$#" -eq 4 ] || usage; cmd_relaunch "$@" ;;
+  relaunch) shift; [ "$#" -eq 4 ] || [ "$#" -eq 5 ] || usage; cmd_relaunch "$@" ;;
   state) shift; [ "$#" -eq 1 ] || usage; validate_id "$1"; validate_home "$1"; state_value "$1" ;;
   route) shift; [ "$#" -eq 1 ] || usage; cmd_route "$1" ;;
   send) shift; [ "$#" -ge 2 ] && [ "$#" -le 3 ] || usage; cmd_send "$@" ;;

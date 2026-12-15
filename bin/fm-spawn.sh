@@ -7868,7 +7868,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
 fi
 LAUNCH=${LAUNCH//__PIRESUME__/$RESUME_ARGS}
 CLAUDE_RESUME_ARGS=
-if [ "$RELAUNCH" -eq 1 ]; then
+if [ "$RELAUNCH" -eq 1 ] && [ "${FM_CONTROL_FRESH_SESSION:-0}" != 1 ]; then
   CLAUDE_RESUME_ARGS=$(relaunch_claude_resume_args "$HARNESS" "$BACKEND" "$RELAUNCH_PRIOR_HARNESS" "$RELAUNCH_PRIOR_CLAUDE_SESSION") || CLAUDE_RESUME_ARGS=
 fi
 LAUNCH=${LAUNCH//__CLAUDERESUME__/$CLAUDE_RESUME_ARGS}
@@ -8051,6 +8051,10 @@ fi
 # their own code root as the home.
 if [ "$KIND" = secondmate ]; then
   SPAWN_WORKER_FM_HOME=$PROJ_ABS
+  # Bind the Stop hook's transcript to this endpoint incarnation.
+  case "$HARNESS" in
+    codex|claude) LAUNCH="FM_SECONDMATE_GEN=$SPAWN_GEN $LAUNCH" ;;
+  esac
   sq_home=$(shell_quote "$PROJ_ABS")
   sq_primary_home=$(shell_quote "$FM_HOME")
   # Keep this in step with fm_supervision_model (bin/fm-wake-lib.sh): Claude's

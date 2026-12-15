@@ -6,7 +6,8 @@
 #        fm-control.sh <task-id> exit
 #        fm-control.sh <task-id> relaunch [--harness <name>] [--model <name>]
 #                                         [--effort <level>] [--account <entry>]
-#                                         (--note <text> | --note-file <path>)
+#                                         [--note <text> | --note-file <path>]
+#                                         [--idle-context=<observation>]
 #
 # Why this exists, and how it differs from fm-send.sh. bin/fm-send.sh is the
 # DATA plane: conversational text for the agent to read, always routing-marked
@@ -64,7 +65,11 @@
 #              Refused on t3code before anything is sent: T3's `/mcp` tools
 #              have no session stop (bin/fm-control-lib.sh
 #              fm_control_backend_exit_supported); interrupt ends its turn.
-#   relaunch   Transactionally replace the running agent with a new one, in the
+#   relaunch   The watcher's optional --idle-context=<observation> requires
+#              the same completed secondmate turn at exit, skips interrupts,
+#              and forces a fresh conversation even on resume-enabled Rex.
+#              Exit 75 means the idle proof no longer holds.
+#              Transactionally replace the running agent with a new one, in the
 #              SAME worktree - and the same endpoint whenever that endpoint
 #              still exists - on the same or a newly chosen
 #              harness/model/effort - so switching harness is one ordinary use
@@ -284,6 +289,7 @@ EFFORT_SET=0
 ACCOUNT_SET=0
 NOTE=
 NOTE_SET=0
+IDLE_CONTEXT=
 control_want_value=
 for control_arg in "$@"; do
   if [ -n "$control_want_value" ]; then
@@ -316,6 +322,7 @@ for control_arg in "$@"; do
     --account=*) NEW_ACCOUNT=${control_arg#--account=}; ACCOUNT_SET=1 ;;
     --note) control_want_value=note ;;
     --note=*) NOTE=${control_arg#--note=}; NOTE_SET=1 ;;
+    --idle-context=?*) IDLE_CONTEXT=${control_arg#*=} ;;
     --note-file) control_want_value=note_file ;;
     --note-file=*)
       [ -f "${control_arg#--note-file=}" ] || die "--note-file '${control_arg#--note-file=}' is not a readable file"
@@ -331,6 +338,7 @@ if [ -n "$control_want_value" ]; then
 fi
 
 if [ "$VERB" != relaunch ]; then
+  [ -z "$IDLE_CONTEXT" ] || die "--idle-context applies only to relaunch"
   [ "$HARNESS_SET" = 0 ] && [ "$MODEL_SET" = 0 ] && [ "$EFFORT_SET" = 0 ] && [ "$ACCOUNT_SET" = 0 ] && [ "$NOTE_SET" = 0 ] \
     || die "--harness, --model, --effort, --account, and --note apply to 'relaunch' only"
 fi
@@ -797,6 +805,25 @@ retire_busy_incarnation() {
   fi
 }
 
+idle_context_matches() {
+  fm_secondmate_route_quiet "$STATE" "$ID" && fm_secondmate_home_quiet "$WT/state" &&
+    [ "$(fm_secondmate_idle_context "$STATE" "$ID" "$WT")" = "$IDLE_CONTEXT" ]
+}
+
+# The metadata lock serializes with local and remote steer publication.
+# Hold both locks only through submit, never across the replacement startup.
+submit_exit() (
+  if [ -n "$IDLE_CONTEXT" ]; then
+    local meta_lock wake_lock="$WT/state/.wake-queue.lock"
+    meta_lock=$(fm_meta_lock_path "$META") || exit 75
+    fm_lock_try_acquire "$meta_lock" || exit 75
+    trap 'fm_lock_release "$wake_lock"; fm_lock_release "$meta_lock"' EXIT
+    fm_lock_try_acquire "$wake_lock" || exit 75
+    idle_context_matches || exit 75
+  fi
+  fm_backend_send_text_submit "$BACKEND" "$T" "$1" "$EXIT_RETRIES" "$POLL" 1.2 "$LABEL"
+)
+
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
 # `already-stopped`, `endpoint-gone`, or `stopped`.
 do_exit() {
@@ -805,6 +832,7 @@ do_exit() {
   fm_control_backend_exit_supported "$BACKEND" \
     || die "task $ID runs on the $BACKEND backend, whose T3 Orchestrator V2 tools have no session stop, so 'exit' cannot stop its agent; 'interrupt' ends the running turn and teardown archives the thread"
   state=$(agent_state)
+  [ -z "$IDLE_CONTEXT" ] || [ "$state" = alive ] || exit 75
   case "$state" in
     dead)
       printf 'already-stopped'
@@ -851,6 +879,7 @@ do_exit() {
   # A busy agent is interrupted first before the exit command is submitted.
   case "$(busy_verdict)" in
     busy*)
+      [ -z "$IDLE_CONTEXT" ] || exit 75
       cancel=$(deliver_interrupt) || return $?
       state=$(agent_state)
       case "$state" in
@@ -912,8 +941,10 @@ do_exit() {
       fi
       ;;
     *)
-      verdict=$(fm_backend_send_text_submit "$BACKEND" "$T" "$cmd" "$EXIT_RETRIES" "$POLL" 1.2 "$LABEL") \
-        || die "the exit command could not be sent to task $ID on $BACKEND"
+      verdict=$(submit_exit "$cmd") || {
+        [ "$?" != 75 ] || [ -z "$IDLE_CONTEXT" ] || exit 75
+        die "the exit command could not be sent to task $ID on $BACKEND"
+      }
       [ "$verdict" != send-failed ] \
         || die "the exit command could not be sent to task $ID on $BACKEND"
       # The submitting Enter can open the picker. The agent is still alive, and
@@ -1312,6 +1343,16 @@ do_relaunch() {
   fm_control_backend_relaunch_supported "$BACKEND" \
     || die "task $ID runs on the $BACKEND backend, where a thread keeps its conversation and a new turn or provider change continues the same agent, so no fresh replacement can be launched into its endpoint; 'interrupt' ends its turn, and a fresh task needs a teardown and a new dispatch"
   resolve_relaunch_profile
+  if [ -n "$IDLE_CONTEXT" ]; then
+    [ "$KIND" = secondmate ] && [ "$TARGET_HARNESS" = "$HARNESS" ] || exit 75
+    case "$HARNESS" in codex|claude) ;; *) exit 75 ;; esac
+    # shellcheck source=/dev/null
+    . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
+    # shellcheck source=bin/fm-secondmate-context-lib.sh
+    . "$SCRIPT_DIR/fm-secondmate-context-lib.sh"
+    idle_context_matches || exit 75
+    export FM_CONTROL_FRESH_SESSION=1
+  fi
 
   case "$KIND" in
     ship|scout)

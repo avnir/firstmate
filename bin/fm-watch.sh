@@ -472,9 +472,9 @@ SECONDMATE_WAKE_STALL_SECS=${FM_SECONDMATE_WAKE_STALL_SECS:-}
 case "$SECONDMATE_WAKE_STALL_SECS" in ''|*[!0-9]*|0) SECONDMATE_WAKE_STALL_SECS=180 ;; esac
 # Secondmate ENDPOINT liveness (distinct from the wake-loop stall observation
 # above): on this cadence the watcher probes each registered mate's recorded
-# endpoint through fm-secondmate-liveness-lib.sh and relaunches only on the
-# same recovery-grade `dead` or `missing` verdicts the session-start sweep
-# uses. The cadence survives watcher restarts via a state marker's mtime, so a
+# endpoint through fm-secondmate-liveness-lib.sh for the same recovery-grade
+# `dead` or `missing` verdicts as startup, plus idle context on live mates.
+# The cadence survives watcher restarts via a state marker's mtime, so a
 # relaunch wake cannot restart the probe into a tight loop.
 SECONDMATE_LIVENESS_SECS=${FM_SECONDMATE_LIVENESS_SECS:-}
 case "$SECONDMATE_LIVENESS_SECS" in ''|*[!0-9]*|0) SECONDMATE_LIVENESS_SECS=60 ;; esac
@@ -1220,8 +1220,9 @@ EOF
 # bin/fm-secondmate-liveness-lib.sh (which owns the state contract, the remote
 # probe rules, the kill ordering, and the guarded relaunch). On a bounded
 # cadence each registered mate's recorded endpoint is probed once; only a
-# recovery-grade `dead` or `missing` verdict relaunches, every relaunch
-# (success or failure) becomes exactly one durable `check` wake row. Visible
+# recovery-grade `dead` or `missing` verdict triggers recovery. A completed
+# turn on a live mate can request a separate guarded context restart.
+# Every recovery (success or failure) becomes one durable `check` wake row. Visible
 # Codex hook review publishes a blocked status for the ordinary status scan.
 # The tick finishes every mate's bounded recovery before it wakes once on the
 # first outcome; the drain
@@ -1286,6 +1287,10 @@ secondmate_liveness_tick() {
           else
             triage_log "secondmate $id live again; auto-relaunch pause cleared"
           fi
+        elif [ -n "$FM_SM_IDLE_CONTEXT" ] &&
+            ! fm_secondmate_context_restart "$meta" "$id" "$SECONDMATE_LIVENESS_TIMEOUT" "$CONFIG"; then
+          reason="check: secondmate $id idle context restart unconfirmed: $(fm_sm_live_first_line "$FM_SM_LIVE_OUT")"
+          notify_key="secondmate-context-restart-$id"
         fi
         ;;
       hook-review)

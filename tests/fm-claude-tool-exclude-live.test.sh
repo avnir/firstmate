@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Token-free installed Claude Code guard for config/crew-exclude-tools.
+# Token-free installed Claude Code guards for config/crew-exclude-tools and
+# secondmate context reporting through the same loopback API fixture.
 #
 # The hermetic suites pin the launch flag fm-spawn emits; only the real binary can
 # prove that flag removes a tool's schema from the model request, which is the whole
@@ -19,7 +20,7 @@ set -eu
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-fm_live_gate default-on FM_CLAUDE_TOOL_EXCLUDE_LIVE claude python3
+fm_live_gate default-on FM_CLAUDE_TOOL_EXCLUDE_LIVE claude python3 jq
 
 TMP_ROOT=$(fm_test_tmproot fm-claude-tool-exclude)
 CLAUDE_VERSION=$(claude --version 2>/dev/null | head -n 1)
@@ -47,7 +48,9 @@ capture_tools() {
   shift
   port_file=$TMP_ROOT/$label.port
   capture=$TMP_ROOT/$label.jsonl
-  python3 "$ROOT/tests/fixtures/fm-claude-request-capture.py" "$port_file" "$capture" &
+  local mode=''
+  [ "$label" != context ] || mode=--usage
+  python3 "$ROOT/tests/fixtures/fm-claude-request-capture.py" "$port_file" "$capture" "$mode" &
   CAPTURE_PID=$!
   for _ in $(seq 1 50); do
     [ -s "$port_file" ] && break
@@ -98,3 +101,28 @@ printf '%s\n' "$trimmed" | grep -qx Workflow \
 [ "$(printf '%s\n' "$baseline" | grep -vx Workflow | sort | tr '\n' ' ')" = "$(printf '%s\n' "$trimmed" | sort | tr '\n' ' ')" ] \
   || fail "claude $CLAUDE_VERSION changed more than the excluded tool's schema"
 pass "Claude Code $CLAUDE_VERSION: --disallowedTools removes exactly the excluded tool's schema from the model request"
+
+# Inspect the real Stop payload and transcript while the CLI is still alive.
+mkdir -p "$TMP_ROOT/bin" "$TMP_ROOT/state" "$TMP_ROOT/parent"
+touch "$TMP_ROOT/AGENTS.md"
+printf 'probe\n' > "$TMP_ROOT/.fm-secondmate-home"
+printf 'harness=claude\nspawn_gen=s1.2.3\n' > "$TMP_ROOT/parent/probe.meta"
+gen=$("$ROOT/bin/fm-busy-event.sh" arm "$TMP_ROOT/parent" probe)
+printf 'writer=%s\nstate=%s\nid=probe\ngen=%s\n' "$ROOT/bin/fm-busy-event.sh" "$TMP_ROOT/parent" "$gen" > "$TMP_ROOT/.fm-busy-stop"
+cat > "$TMP_ROOT/probe.sh" <<'SH'
+set -eu
+export FM_HOME="$PWD" FM_ROOT_OVERRIDE="$PWD" FM_SECONDMATE_GEN=s1.2.3
+printf '%s\n' "$CLAUDE_PID" > state/.lock
+"$1/bin/fm-turnend-guard.sh" --claude
+. "$1/bin/fm-backend.sh"
+. "$1/bin/fm-secondmate-context-lib.sh"
+fm_secondmate_idle_context "$PWD/parent" probe "$PWD" > observation
+"$1/bin/fm-busy-event.sh" apply "$PWD/parent" probe busy --current-gen --source claude-hook --event submit
+if fm_secondmate_idle_context "$PWD/parent" probe "$PWD"; then exit 1; fi
+touch busy-refused
+SH
+settings=$(jq -cn --arg cmd "bash probe.sh '$ROOT'" '{hooks:{Stop:[{hooks:[{type:"command",command:$cmd}]}]}}')
+capture_tools context --settings "$settings"
+assert_grep '120332:s1.2.3:' "$TMP_ROOT/observation" "Claude $CLAUDE_VERSION: native Stop context missing or incorrectly counted"
+[ -f "$TMP_ROOT/busy-refused" ] || fail "Claude $CLAUDE_VERSION: a new submit must invalidate the previous Stop"
+pass "Claude Code $CLAUDE_VERSION: native Stop reports 120332 context tokens including both cache fields"

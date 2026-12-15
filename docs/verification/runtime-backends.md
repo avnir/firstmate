@@ -3832,6 +3832,30 @@ The full run's native Ahoy cases depend on the model's own choices and failed wi
 A real `bin/fm-spawn.sh --scout --harness opencode --model opencode-go/deepseek-v4.1-flash` in a private tmux server recorded `opencode_version=1.18.20` (and `1.18.31` on the second release), launched the worker as `opencode --model opencode-go/deepseek-v4.1-flash --prompt <brief>` with no `--standalone`, and the worker answered its brief.
 `bin/fm-control.sh <task> exit` then resolved the typed `/exit` from that recorded major and returned both panes to the shell.
 
+## Secondmate context measurement
+
+On 2026-12-15 on macOS arm64, the installed CLI guards used loopback model fixtures and private homes.
+The Codex SessionStart case checked the native synchronous Stop payload and the completed rollout while the app-server was alive.
+The Claude case checked its Stop transcript with both cache fields and the parent busy record.
+These observations cover the [idle restart inputs](../configuration.md#restart-an-idle-secondmate-with-a-large-context) independently of asynchronous supervision parking.
+For the separate park case on macOS, launch Codex by absolute path so the ancestor check can version the running executable.
+
+```sh
+shim=$(mktemp -d)
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v codex)" > "$shim/codex"
+chmod +x "$shim/codex"
+PATH="$shim:$PATH" bash bin/fm-test-run.sh tests/fm-codex-hook-layer-live-e2e.test.sh
+rm "$shim/codex" && rmdir "$shim"
+bash bin/fm-test-run.sh tests/fm-claude-tool-exclude-live.test.sh
+```
+
+Selected output from the measurement cases follows.
+
+```text
+ok - codex-cli 0.177.3: native Stop and completed rollout report 2 context tokens
+ok - Claude Code 2.1.347 (Claude Code): native Stop reports 120332 context tokens including both cache fields
+```
+
 ## Native Codex supervision park
 
 Verified on 2026-10-19 with `codex-cli 0.163.0` on macOS arm64 in an isolated named Herdr lab.

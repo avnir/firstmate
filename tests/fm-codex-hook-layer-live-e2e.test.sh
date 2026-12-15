@@ -328,7 +328,7 @@ import time
 
 root, lab, version = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 lab.mkdir()
-wrapper = json.loads((root / '.codex/hooks.json').read_text())['hooks']['SessionStart'][0]['hooks'][0]['command']
+hooks = json.loads((root / '.codex/hooks.json').read_text())['hooks']
 primary = lab / 'primary'
 primary.mkdir()
 # The code under test, as it stands in this checkout, in a standalone primary
@@ -342,6 +342,8 @@ for name in filter(None, tracked):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
 subprocess.run(['git', 'init', '-q', str(primary)], check=True)
+(primary / '.fm-secondmate-home').write_text('probe\n')
+(lab / 'probe.meta').write_text('harness=codex\nspawn_gen=s1.2.3\n')
 requests = []
 
 class Responses(http.server.BaseHTTPRequestHandler):
@@ -377,8 +379,8 @@ fixture_home.mkdir()
 (fixture_home / '.bash_profile').write_text(':\n')
 codex_data = lab / 'codex'
 codex_data.mkdir()
-(codex_data / 'hooks.json').write_text(json.dumps({'hooks': {'SessionStart': [{'hooks': [
-    {'type': 'command', 'command': wrapper, 'timeout': 180}]}]}}))
+(codex_data / 'hooks.json').write_text(json.dumps({'hooks': {
+    'SessionStart': hooks['SessionStart'], 'Stop': [{'hooks': [hooks['Stop'][0]['hooks'][0]]}]}}))
 (codex_data / 'config.toml').write_text(f'''model="fixture"
 model_provider="fixture"
 [model_providers.fixture]
@@ -396,7 +398,7 @@ enabled=false
 # Firstmate variables enter the child app-server or its hooks.
 env = {key: os.environ[key] for key in ['PATH', 'LANG', 'LC_ALL', 'DISABLE_AUTOUPDATER'] if key in os.environ}
 env.update({'HOME': str(fixture_home), 'CODEX_HOME': str(codex_data),
-            'SHELL': '/bin/sh', 'TMPDIR': str(lab), 'OTEL_SDK_DISABLED': 'true'})
+            'SHELL': '/bin/sh', 'TMPDIR': str(lab), 'OTEL_SDK_DISABLED': 'true', 'FM_SECONDMATE_GEN': 's1.2.3'})
 notifications = []
 messages = queue.Queue()
 deadline = time.monotonic() + 150
@@ -432,15 +434,19 @@ try:
             listed = rpc(2, 'hooks/list', {'cwds': [str(primary)]})
             hooks = [hook for entry in listed['data'] for hook in entry['hooks']
                      if hook['sourcePath'] == str(codex_data / 'hooks.json')]
-            assert len(hooks) == 1, listed
-            hook = hooks[0]
+            assert len(hooks) == 2, listed
             thread = rpc(3, 'thread/start', {'cwd': str(primary), 'model': 'fixture', 'modelProvider': 'fixture',
-                'approvalPolicy': 'never', 'sandbox': 'read-only', 'ephemeral': True,
-                'config': {'hooks.state': {hook['key']: {'trusted_hash': hook['currentHash']}}}})
+                'approvalPolicy': 'never', 'sandbox': 'read-only', 'ephemeral': False,
+                'config': {'hooks.state': {hook['key']: {'trusted_hash': hook['currentHash']} for hook in hooks}}})
             rpc(4, 'turn/start', {'threadId': thread['thread']['id'],
                                  'input': [{'type': 'text', 'text': 'fixture', 'text_elements': []}]})
             while receive().get('method') != 'turn/completed':
                 pass
+            result = subprocess.run(['bash', '-c',
+                '. "$1/bin/fm-backend.sh"; . "$1/bin/fm-secondmate-context-lib.sh"; fm_secondmate_idle_context "$2" probe "$1"',
+                '_', str(primary), str(lab)], env=env, capture_output=True, text=True)
+            assert result.stdout.startswith('2:s1.2.3:'), ('idle rollout observation', result)
+            print(f'ok - {version}: native Stop and completed rollout report 2 context tokens')
         finally:
             process.terminate()
             try:
@@ -451,7 +457,7 @@ try:
             reader.join(timeout=1)
     runs = [message['params']['run'] for message in notifications
             if message.get('method') == 'hook/completed']
-    assert [run['status'] for run in runs] == ['completed'], runs
+    assert [run['status'] for run in runs] == ['completed', 'completed'], runs
     assert requests, 'the model fixture received no request'
     first = requests[0].replace('\\n', '\n')
     # The lock line proves the digest itself ran rather than a stand-down.

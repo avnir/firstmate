@@ -2,7 +2,7 @@
 # Relaunch a REMOTE secondmate onto a new harness, model, or effort, then
 # republish this parent's own route record to match what the host confirmed.
 #
-# Usage: fm-remote-secondmate-relaunch.sh <id> <harness> <model|default|-> <effort|default|->
+# Usage: fm-remote-secondmate-relaunch.sh <id> <harness> <model|default|-> <effort|default|-> [--idle-context=<observation>]
 #
 # bin/fm-remote-secondmate-control.sh's relaunch verb runs entirely on the
 # secondmate's own host and can only rewrite that host's own endpoint record;
@@ -36,11 +36,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
 usage() { sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
-[ "$#" -eq 4 ] || usage
+[ "$#" -eq 4 ] || [ "$#" -eq 5 ] || usage
 ID=$1
-HARNESS=$2
-MODEL=$3
-EFFORT=$4
 case "$ID" in ''|*[!A-Za-z0-9._-]*) die "invalid secondmate id: $ID" ;; esac
 
 META="$STATE/$ID.meta"
@@ -51,7 +48,7 @@ REMOTE_HOST=$(fm_meta_get "$META" remote_host)
 
 rc=0
 RELAUNCH_OUT=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh \
-  relaunch "$ID" "$HARNESS" "$MODEL" "$EFFORT" </dev/null 2>&1) || rc=$?
+  relaunch "$@" </dev/null 2>&1) || rc=$?
 if [ "$rc" -eq 0 ]; then
   printf '%s\n' "$RELAUNCH_OUT"
 elif [ "$rc" -ne 78 ] || ! grep -qx 'hook_review=1' <<< "$RELAUNCH_OUT"; then

@@ -1772,6 +1772,32 @@ Changing this pin affects the next secondmate spawn or control-plane relaunch; t
 For a separate account choice for one local secondmate, see [per-secondmate account pins](#per-secondmate-account-pins).
 The regression coverage is in [`fm-secondmate-harness.test.sh`](../tests/fm-secondmate-harness.test.sh), [`fm-control-relaunch.test.sh`](../tests/fm-control-relaunch.test.sh), and [`fm-secondmate-restart.test.sh`](../tests/fm-secondmate-restart.test.sh).
 
+### Restart an idle secondmate with a large context
+
+The primary's `config/secondmate-restart-tokens` sets the limit for local and remote Codex and Claude secondmates.
+An absent file means **120000** tokens.
+Use one positive decimal integer of up to nine digits, without leading zeros.
+Zero disables the rule, as does an invalid, unreadable or symlinked file.
+The current context must **exceed** the limit.
+
+Each native Stop identifies the conversation for that launch in the secondmate's private `state/.secondmate-context`.
+The primary checks the latest completed turn on its existing [liveness probe](../bin/fm-secondmate-liveness-lib.sh), since it owns the endpoint and outstanding requests.
+Only a count and launch and turn identifiers travel back from a remote host.
+Codex uses the last request's `last_token_usage.total_tokens` from the rollout tail and requires the matching `task_complete` at the end.
+Claude uses input plus cache reads and writes from the last assistant usage and requires the current launch's idle Stop record.
+Elapsed time and cumulative usage never trigger a restart.
+An open foreground checkpoint is still a turn.
+
+The host checks the same observation again immediately before submitting exit.
+New work, unread wakes or child signals, unacknowledged steers, outstanding replies, open decisions and active merge or landing locks defer the restart.
+Missing or stale evidence leaves the session alone.
+The [ordinary relaunch](agent-control.md#transactional-relaunch) starts a fresh conversation in the same home with the recorded profile and runs session start against durable state.
+The primary logs each success to `state/.secondmate-relaunch-<id>` as `context-restart` with the count and harness.
+To bound a loop if the startup digest alone exceeds the limit, successful context restarts use the liveness attempt limit and window with a separate count from dead endpoint recovery.
+
+Update the primary, remote code roots and secondmate homes together.
+Existing sessions first need an ordinary relaunch to pick up the launch identifier and trusted Stop hooks.
+
 ### Per-launch overrides and inherited defaults
 
 An explicit harness argument to `fm-spawn.sh` still overrides either config file for that spawn only.

@@ -121,6 +121,7 @@ case "${1:-}" in
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
     [ -z "${FM_FAKE_COMPOSER_READ_FAIL:-}" ] || exit 1
+    if [ -f "$D/race" ]; then echo wake > "$(cat "$D/race")"; fi
     if [ -s "$D/composer" ]; then
       printf '╭────╮\n│ %s  │\n╰────╯\n' "$(cat "$D/composer")"
     else
@@ -2270,6 +2271,111 @@ test_journal_records_the_checkpoint_it_proved() {
 
 # --- secondmate child-work safety -------------------------------------------
 
+test_secondmate_context_restart() {
+  local dir home mate state id="fresh-$$" rollout out gen=s1.2.3 observation=120001:s1.2.3:t1
+  dir=$(new_case context "$id")
+  home="$dir/home"
+  mate="$dir/mate"
+  state="$mate/state"
+  rollout="$dir/rollout-test-session.jsonl"
+  TASK_TMPS+=("/tmp/fm-$id")
+  fm_git_init_commit "$mate"
+  mkdir -p "$state" "$mate/data" "$mate/bin" "$home/config" "$dir/user-home"
+  printf '%s\n' "$id" > "$mate/.fm-secondmate-home"
+  printf '# charter\n' > "$mate/data/charter.md"
+  printf '# agents\n' > "$mate/AGENTS.md"
+  printf '%s\n' "$$" > "$state/.lock"
+  printf '%s\t%s\tsession\tt1\t%s\n' "$gen" "$$" "$rollout" > "$state/.secondmate-context"
+  fm_write_meta "$home/state/$id.meta" "window=fmses:fm-$id" "endpoint_task_id=$id" \
+    "worktree=$mate" "home=$mate" "project=$mate" "kind=secondmate" "mode=secondmate" \
+    "harness=codex" "spawn_gen=$gen" "yolo=off" "model=default" "effort=medium" "projects="
+  printf codex > "$dir/fake/command"
+  printf codex > "$dir/fake/becomes"
+  printf '%s' "$mate" > "$dir/fake/cwd"
+  context_tick() {
+    rm -f "$home/state/.secondmate-liveness-tick"
+    # shellcheck disable=SC2016
+    env PATH="$dir/fakebin:$PATH" FM_HOME="$home" FM_FAKE_DIR="$dir/fake" HOME="$dir/user-home" \
+      FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=1 FM_CONTROL_LAUNCH_WAIT=1 \
+      bash -c '. "$1/bin/fm-watch.sh"; secondmate_liveness_tick' _ "$ROOT"
+  }
+  complete_turn() {
+    printf '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":800000000},"last_token_usage":{"total_tokens":%s}}}}\n' "$1" > "$rollout"
+    printf '%s\n' '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1"}}' >> "$rollout"
+  }
+  complete_turn 119999
+  context_tick || fail "small context probe failed"
+  complete_turn 120000
+  context_tick || fail "at-threshold probe failed"
+  complete_turn 120001
+  printf '140000\n' > "$home/config/secondmate-restart-tokens"
+  context_tick || fail "custom threshold probe failed"
+  printf 'invalid\n' > "$home/config/secondmate-restart-tokens"
+  context_tick || fail "invalid threshold must defer"
+  rm "$home/config/secondmate-restart-tokens"
+  printf 'needs-decision [key=plan]: pending\ndone: still pending\n' > "$home/state/$id.status"
+  context_tick || fail "parent decision probe failed"
+  printf 'resolved [key=plan]: settled\n' >> "$home/state/$id.status"
+  mkdir -p "$home/state/pending-replies"
+  printf 'task_id=%s\nphase=waiting\n' "$id" > "$home/state/pending-replies/request"
+  context_tick || fail "parent reply probe failed"
+  rm "$home/state/pending-replies/request"
+  mkdir "$home/state/.secondmate-relaunch.lock"
+  printf '%s\n' "$$" > "$home/state/.secondmate-relaunch.lock/pid"
+  context_tick || fail "concurrent recovery probe failed"
+  rm "$home/state/.secondmate-relaunch.lock/pid"
+  rmdir "$home/state/.secondmate-relaunch.lock"
+
+  # A turn or durable event racing the parent's positive probe must win at the host.
+  check_defers() {
+    local rc=0
+    out=$(run_control "$dir" "$id" relaunch --harness codex "--idle-context=$observation") || rc=$?
+    expect_code 75 "$rc" "idle restart did not defer for $1: $out"
+  }
+  printf '%s\n' '{"type":"event_msg","payload":{"type":"task_started","turn_id":"t2"}}' >> "$rollout"
+  check_defers "a new turn"
+  complete_turn 120001
+  printf '1 check event\n' > "$state/.wake-queue"
+  check_defers "a queued wake"
+  rm "$state/.wake-queue"
+  mkdir -p "$home/state/$id.inbox"
+  touch "$home/state/$id.inbox/1.msg"
+  check_defers "an unacknowledged steer"
+  rm "$home/state/$id.inbox/1.msg"
+  mkdir "$state/.control-child.lock"
+  check_defers "a merge or landing"
+  rmdir "$state/.control-child.lock"
+  printf 'needs-decision [key=ship]: pending\nworking: later\n' > "$state/child.status"
+  # shellcheck disable=SC2016
+  mark_seen() {
+    FM_HOME="$mate" bash -c '. "$1/bin/fm-wake-lib.sh"; fm_wake_status_reported_commit "$2" "$2/child.status" "$(fm_wake_signal_sig "$2/child.status")"' _ "$ROOT" "$state"
+  }
+  mark_seen || fail "could not record delivered decision"
+  check_defers "a buried decision"
+  printf 'resolved [key=ship]: settled\n' >> "$state/child.status"
+  check_defers "a signal not yet queued"
+  mark_seen || fail "could not record delivered resolution"
+  printf '%s\n' "$state/.wake-queue" > "$dir/fake/race"
+  check_defers "a wake arriving during the final pane check"
+  [ -s "$state/.wake-queue" ] || fail "race did not deliver the wake"
+  rm "$state/.wake-queue" "$dir/fake/race"
+  [ ! -s "$dir/fake/literal" ] && [ ! -s "$dir/fake/keys" ] || fail "sent lifecycle input while busy or below threshold"
+  out=$(context_tick 2>&1) || fail "idle restart tick failed: $out"
+  local launch_dir
+  for launch_dir in "/tmp/fm-$id+"*; do
+    [ ! -f "$launch_dir/launch.$(meta_field "$dir" "$id" spawn_gen).sh" ] || TASK_TMPS+=("$launch_dir")
+  done
+  assert_grep 'context-restart tokens=120001 harness=codex' "$home/state/.secondmate-relaunch-$id" "expected a confirmed restart: $out"
+  assert_grep '/quit' "$dir/fake/literal" "Codex must exit normally"
+  assert_grep 'FM_SECONDMATE_GEN=' "$dir/fake/literal" "the replacement must identify its new launch"
+  assert_no_grep 'resume' "$dir/fake/literal" "a fresh session must not resume"
+  [ "$(meta_field "$dir" "$id" home)" = "$mate" ] || fail "changed the secondmate home"
+  [ ! -e "$state/.wake-queue.lock" ] && [ ! -e "$home/state/.meta-$id.lock" ] || fail "restart leaked delivery locks"
+  context_tick || fail "repeat probe failed"
+  [ "$(grep -c '^/quit$' "$dir/fake/literal")" = 1 ] || fail "reused a previous launch's receipt"
+  pass "big idle secondmates restart once, busy and small sessions receive no input"
+}
+
 test_secondmate_relaunch_checkpoints_child_work_and_spares_the_charter() {
   local dir home out rc
   dir=$(new_case sm sm1)
@@ -3560,6 +3666,7 @@ test_stop_transport_failure_reconciles_a_dead_agent
 test_complete_journal_failure_rolls_back_from_durable_phase
 test_prepublication_abort_retires_replacement_wiring_and_busy_state
 test_journal_records_the_checkpoint_it_proved
+test_secondmate_context_restart
 test_secondmate_relaunch_checkpoints_child_work_and_spares_the_charter
 test_secondmate_relaunch_refuses_an_unmarked_home
 test_secondmate_checkpoint_refuses_unreadable_child_state

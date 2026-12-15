@@ -144,6 +144,10 @@ record_parent_stop_state() {
   if [ "$status" -eq 2 ]; then
     verdict=busy
     event=stop-blocked
+  elif [ "$status" -eq 0 ] && [ -n "${FM_SECONDMATE_GEN:-}" ] && [ -n "${SESSION_ID:-}" ]; then
+    # shellcheck source=bin/fm-secondmate-context-lib.sh
+    . "$SCRIPT_DIR/fm-secondmate-context-lib.sh"
+    fm_secondmate_record_stop "$STATE" "$PAYLOAD" || true
   fi
   "$writer" apply "$state" "$id" "$verdict" --gen "$gen" --source claude-hook --event "$event" >/dev/null 2>&1 || true
 }

@@ -65,12 +65,20 @@ argv_b64=$4
 command_fields=$(perl -MMIME::Base64=decode_base64 -e '
   my $data=decode_base64($ARGV[0]);
   my @args=split(/\0/, $data);
-  print join("\t", map { defined $_ ? $_ : "" } @args[0..5]);
+  print join("\t", map { defined $_ ? $_ : "" } @args[0..6]);
 ' "$argv_b64")
-IFS=$'\t' read -r cmd action id harness model effort <<EOF
+IFS=$'\t' read -r cmd action id harness model effort observation <<EOF
 $command_fields
 EOF
 [ "$cmd" = fm-remote-secondmate-control.sh ] || exit 93
+if [ "$FM_FAKE_RELAUNCH_MODE" = idle ]; then
+  if [ "$action" = state ]; then
+    echo alive
+    echo idle_context=120001:s1.2.3:t1 >&2
+    exit 0
+  fi
+  [ "$harness $model $effort $observation" = 'codex gpt-6 high --idle-context=120001:s1.2.3:t1' ] || exit 95
+fi
 [ "$action" = relaunch ] || exit 94
 case "$FM_FAKE_RELAUNCH_MODE" in
   refuse)
@@ -131,6 +139,20 @@ assert_grep 'remote_host=remote-mac' "$HOME_DIR/state/ios.meta" \
 assert_grep 'window=remote:ios' "$HOME_DIR/state/ios.meta" \
   "unrelated identity fields must survive the update"
 pass "a successful remote relaunch republishes the parent's harness, model, and effort"
+
+reset_meta
+run_relaunch ios codex gpt-6 high >/dev/null || fail "could not prepare remote Codex route"
+# shellcheck disable=SC2016
+env FM_HOME="$HOME_DIR" FM_SSH_BIN="$FAKEBIN/fake-ssh" FM_FAKE_RELAUNCH_MODE=idle \
+  bash -c '. "$1/bin/fm-watch.sh"; secondmate_liveness_tick' _ "$ROOT" || fail "remote watcher failed"
+assert_grep 'context-restart tokens=120001 harness=codex' "$HOME_DIR/state/.secondmate-relaunch-ios" \
+  "remote restart failed to carry the observation and current profile back to the host"
+rm "$HOME_DIR/state/.secondmate-liveness-tick"
+# shellcheck disable=SC2016
+env FM_HOME="$HOME_DIR" FM_SSH_BIN="$FAKEBIN/fake-ssh" FM_FAKE_RELAUNCH_MODE=idle FM_SECONDMATE_LIVENESS_MAX_ATTEMPTS=1 \
+  bash -c '. "$1/bin/fm-watch.sh"; secondmate_liveness_tick' _ "$ROOT" || fail "repeat remote watcher failed"
+[ "$(grep -c 'context-restart' "$HOME_DIR/state/.secondmate-relaunch-ios")" = 1 ] || fail "restart loop ignored the watcher bound"
+pass "remote watcher relaunch returns the exact stopped turn to its host"
 
 # --- the parent records what the host confirmed, not what it was asked ------
 reset_meta

@@ -19,9 +19,12 @@
 #   unverified  - the endpoint is recorded under a session this home does not
 #                 own, so probing is not authorized
 #
-# Only `dead` and `missing` authorize recovery. The probe and recovery functions
-# below own whether that means resuming the endpoint or proving its close before
-# replacement; docs/t3code-backend.md owns T3's native status meanings.
+# Only `dead` and `missing` authorize recovery. An alive poll can separately
+# carry FM_SM_IDLE_CONTEXT, a stopped turn eligible for a fresh conversation
+# under fm_secondmate_context_restart, never evidence of a dead endpoint.
+# The probe and recovery functions below own whether to resume the endpoint
+# or prove its close before replacement. docs/t3code-backend.md owns T3's
+# native status meanings.
 # `ambiguous`, `unreadable`, and `unverified` leave the endpoint untouched -
 # relaunching on inconclusive evidence could create a second endpoint beside a
 # live one - and an unreachable remote host is never evidence of death, so a
@@ -113,14 +116,14 @@ fm_sm_live_first_line() {
 # `attempt` rows inside its window and after the last `rearmed` row; the whole
 # file is the durable per-mate relaunch record the captain can count to see
 # frequency. Fails when the row cannot be appended.
-fm_secondmate_liveness_ledger_add() {  # <id> <attempt|relaunched|failed|rearmed>
+fm_secondmate_liveness_ledger_add() {  # <id> <attempt|relaunched|failed|rearmed|context-restart ...>
   printf '%s\t%s\n' "$(date +%s)" "$2" >> "$STATE/.secondmate-relaunch-$1" 2>/dev/null
 }
 
 # Count of attempt rows no older than <window-secs> that follow the last
 # `rearmed` row. An absent ledger counts
 # zero; an existing ledger that cannot be read fails rather than counting zero.
-fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs>
+fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs> [event]
   local id=$1 window=$2 now cutoff ledger
   ledger="$STATE/.secondmate-relaunch-$id"
   if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then
@@ -129,8 +132,8 @@ fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs>
   fi
   now=$(date +%s)
   cutoff=$((now - window))
-  awk -F '\t' -v cutoff="$cutoff" \
-    '$2 == "rearmed" { n = 0; next } $1 ~ /^[0-9]+$/ && $1 >= cutoff && $2 == "attempt" { n++ } END { print n + 0 }' \
+  awk -F '\t' -v cutoff="$cutoff" -v event="${3:-attempt}" \
+    '$2 == "rearmed" { n = 0; next } $1 ~ /^[0-9]+$/ && $1 >= cutoff && ($2 == event || index($2, event " ") == 1) { n++ } END { print n + 0 }' \
     "$ledger" 2>/dev/null
 }
 
@@ -159,6 +162,7 @@ fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs>
 fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
   local meta=$1 id=$2 mode=$3
   FM_SM_LIVE_STATUS=skipped FM_SM_LIVE_STATE=unknown FM_SM_LIVE_KILL=0 FM_SM_LIVE_RESUME=0
+  FM_SM_IDLE_CONTEXT=
   FM_SM_LIVE_CAUSE='' FM_SM_LIVE_WHERE='' FM_SM_LIVE_REASON='' FM_SM_LIVE_LINE=''
   local window harness remote_host remote_rc out agent_state readiness_reason route_out remote_backend expected_remote_backend hook_target
   window=$(fm_meta_get "$meta" window)
@@ -239,6 +243,9 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
         fi
         FM_SM_LIVE_STATUS=alive
         FM_SM_LIVE_LINE="remote secondmate $id already live (host=$remote_host)"
+        if [ "$mode" = poll ]; then
+          FM_SM_IDLE_CONTEXT=$(printf '%s\n' "$out" | sed -n 's/^idle_context=//p')
+        fi
         ;;
       dead|missing)
         FM_SM_LIVE_STATUS=relaunchable
@@ -276,6 +283,15 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
     alive)
       FM_SM_LIVE_STATUS=alive
       FM_SM_LIVE_LINE="secondmate $id already live (backend=$backend)"
+      if [ "$mode" = poll ]; then
+        local home
+        home=$(fm_meta_get "$meta" home)
+        if [ -n "$home" ] && [ -f "$home/state/.secondmate-context" ]; then
+          # shellcheck source=bin/fm-secondmate-context-lib.sh
+          . "$FM_SM_LIVE_LIB_DIR/fm-secondmate-context-lib.sh"
+          FM_SM_IDLE_CONTEXT=$(fm_secondmate_idle_context "$STATE" "$id" "$home" 2>/dev/null) || FM_SM_IDLE_CONTEXT=
+        fi
+      fi
       ;;
     dead|missing)
       FM_SM_LIVE_STATUS=relaunchable
@@ -308,6 +324,50 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
       ;;
   esac
   return 0
+}
+
+# Called only under the parent watcher's liveness lock. Use the recorded
+# profile on either route. A stale observation is a quiet deferral.
+fm_secondmate_context_restart() {  # <meta> <id> <timeout> <config>
+  local meta=$1 id=$2 timeout=$3 file="$4/secondmate-restart-tokens" threshold=120000
+  local tokens=${FM_SM_IDLE_CONTEXT%%:*} harness model effort out attempts rc=0
+  local -a command
+  FM_SM_LIVE_OUT="restart ledger unavailable"
+  [[ "$FM_SM_IDLE_CONTEXT" =~ ^[1-9][0-9]{0,8}:s[0-9]+\.[0-9]+\.[0-9]+:[a-zA-Z0-9-]+$ ]] || return 0
+  if [ -e "$file" ] || [ -L "$file" ]; then
+    [ -f "$file" ] && [ ! -L "$file" ] && threshold=$(cat "$file") &&
+      [[ "$threshold" =~ ^[1-9][0-9]{0,8}$ ]] || return 0
+  fi
+  [ "$tokens" -gt "$threshold" ] && [ ! -s "$STATE/.wake-queue" ] || return 0
+  # shellcheck source=bin/fm-secondmate-context-lib.sh
+  . "$FM_SM_LIVE_LIB_DIR/fm-secondmate-context-lib.sh"
+  # shellcheck source=/dev/null
+  . "$FM_SM_LIVE_LIB_DIR/fm-secondmate-restart-lib.sh"
+  fm_secondmate_restart_capable "$meta" && fm_secondmate_route_quiet "$STATE" "$id" || return 0
+  harness=$FM_SECONDMATE_RESTART_HARNESS
+  case "$harness" in codex|claude) ;; *) return 0 ;; esac
+  model=$(fm_meta_get "$meta" model)
+  effort=$(fm_meta_get "$meta" effort)
+  if [ "$FM_SECONDMATE_RESTART_PLACEMENT" = remote ]; then
+    command=("$FM_SM_LIVE_LIB_DIR/fm-remote-secondmate-relaunch.sh" "$id" "$harness" "${model:-default}" "${effort:-default}")
+  else
+    command=("$FM_SM_LIVE_LIB_DIR/fm-control.sh" "$id" relaunch --harness "$harness" --model "${model:-default}" --effort "${effort:-default}")
+  fi
+  # A startup digest can itself exceed a small configured threshold.
+  # Bound that loop separately so it never consumes recovery attempts.
+  attempts=$(fm_secondmate_liveness_recent_attempts "$id" "$SECONDMATE_LIVENESS_WINDOW_SECS" context-restart) || return 1
+  [ "$attempts" -lt "$SECONDMATE_LIVENESS_MAX_ATTEMPTS" ] || return 0
+  : >> "$STATE/.secondmate-relaunch-$id" || return 1
+  # Give any concurrent recovery priority over this optional replacement.
+  fm_lock_try_acquire "$STATE/.secondmate-relaunch.lock" || return 0
+  out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_SPAWN_NO_GUARD=1 \
+    fm_run_timed "$timeout" "${command[@]}" "--idle-context=$FM_SM_IDLE_CONTEXT" </dev/null 2>&1) || rc=$?
+  fm_lock_release "$STATE/.secondmate-relaunch.lock" || true
+  case "$rc" in
+    0) fm_secondmate_liveness_ledger_add "$id" "context-restart tokens=$tokens harness=$harness" ;;
+    75|78) return 0 ;; # Busy again, or hook review already reported.
+    *) FM_SM_LIVE_OUT=$out; return "$rc" ;;
+  esac
 }
 
 # fm_secondmate_liveness_relaunch <meta> <id> [timeout-secs]
