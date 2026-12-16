@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, carry]
   pull_request:
     branches: [main]
     # labeled lets the full-ci go-ahead start the full suite; see the
