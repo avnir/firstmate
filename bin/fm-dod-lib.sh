@@ -515,6 +515,20 @@ Two firstmate-specific rules layer on top of that guidance:
 EOF
 }
 
+# The PR-ready handoff of a PR-based ship on no forge binding (GitHub or GitLab):
+# the worker stops at the open PR and bin/fm-park.sh watches its checks, so the
+# handoff file is all a replacement worker inherits from this conversation.
+fm_dod_handoff_block() {  # <task-id>
+  local file=${DATA:-${FM_DATA_OVERRIDE:-${FM_HOME:-}/data}}/$1/handoff.md
+  cat <<EOF
+Then stop: never wait for, poll, or check the PR's CI. A script watches it, merges or reports it, and a fresh worker is started if something fails.
+Before reporting, write \`$file\` for that worker, who will not see this conversation: branch, head commit, PR URL, what changed, how to validate, known risks, and what to do if a check fails.
+\`git rev-parse HEAD\` must equal the PR's head (fetch and fast-forward if the forge holds newer commits), with the copy clean.
+End the file with the line \`Auto-merge: yes\` only when the change is not destructive, irreversible or security-sensitive and nothing in your instructions reserves the merge or names how to merge; otherwise end it with \`Auto-merge: no - <why>\`.
+Then append \`done [at=<epoch>]: PR {url}\` to the status file and stop. You are finished.
+EOF
+}
+
 # How a worker on a forge=gerrit project publishes, shared by both publishing
 # modes so the one push, the Change-Id rule, and the ready report are written
 # once. gerrit-axi owns the squash mechanics; this names the one call and what
@@ -545,7 +559,15 @@ EOF
 # checks itself. Shaped like the gerrit block: skip flags, the shared driving
 # block, then what to do once the run passes. Callers are fm_dod_block only.
 fm_dod_manual_pr_block() {  # <branch> <forge-cli> <draft-check> <contract-suffix> <nm-base> <pr-base>
-  local branch=$1 forge_cli=$2 draft_check=$3 suffix=$4 nm_base=$5 pr_base=$6
+  local branch=$1 forge_cli=$2 draft_check=$3 suffix=$4 nm_base=$5 pr_base=$6 id=$7 forge=$8
+  local checks_step='' ready
+  if [ "$forge" = none ]; then
+    ready=$(fm_dod_handoff_block "$id")
+  else
+    checks_step="4. Wait for the PR's checks with \`$forge_cli pr checks <number> --watch\`, under the ten-minute command limit as the driving block bounds its waits, and run the same command again whenever it returns with checks still pending. \`$forge_cli pr checks\` exits 1 when the project reports no checks at all: that is not a failed check and needs no fix. If a check fails, commit the fix, drive a new run with the same \`--skip pr,ci\`, and update the PR text if the change affects it.
+"
+    ready="Then append \`done [at=<epoch>]: PR {url} checks green\` and stop. You are finished."
+  fi
   cat <<EOF
 # Definition of done
 Delivery contract: mode=no-mistakes$suffix pr=manual
@@ -565,11 +587,12 @@ When the run's outcome is passed, passed-with-skips, or passed-with-override, wr
 1. Write the PR body to a file of your own under the scratch location rule 2 names, and verify it with \`head\` before using it. Match the title and body style of the project's recent merged PRs and its contribution guide, in plain English for a reviewer who lacks your context, with no direct address, and keep any issue reference the captain's intent names.
 2. Find the PR for your branch first (\`$forge_cli pr list --head <branch>\`). If one exists, update its title and body with \`$forge_cli pr edit <number> --title '<title>' --body-file <path>\`. Otherwise open it with \`$forge_cli pr create\` from the branch the run pushed, ready for review, not a draft$pr_base.
 3. Never post a comment or review on the PR or on any other thread, and never rely on the pipeline for the PR text: it is yours on every push.
-4. Wait for the PR's checks with \`$forge_cli pr checks <number> --watch\`, under the ten-minute command limit as the driving block bounds its waits, and run the same command again whenever it returns with checks still pending. \`$forge_cli pr checks\` exits 1 when the project reports no checks at all: that is not a failed check and needs no fix. If a check fails, commit the fix, drive a new run with the same \`--skip pr,ci\`, and update the PR text if the change affects it.
-Then read the PR back from the forge and confirm it is not a draft $draft_check
+${checks_step}Then read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
-Then append \`done [at=<epoch>]: PR {url} checks green\` and stop. You are finished.
-That CI-ready \`done:\` is accepted only when this copy's HEAD - your latest commit - is one the /no-mistakes run pushed, so commit nothing after the last run; the check tests that commit, not merely that a branch moved.
+EOF
+  printf '%s\n' "$ready"
+  cat <<EOF
+That ready \`done:\` is accepted only when this copy's HEAD - your latest commit - is one the /no-mistakes run pushed, so commit nothing after the last run; the check tests that commit, not merely that a branch moved.
 If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
 EOF
 }
@@ -701,7 +724,13 @@ The task is complete only when committed on your branch.
 When it is implemented and committed, push your branch and open a PR with \`$forge_cli\` that is ready for review, not a draft$pr_base.
 Before you report done, read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
-Then append \`done [at=<epoch>]: PR {url}\` to the status file and stop.
+EOF
+      if [ "$forge" = none ]; then
+        fm_dod_handoff_block "$id"
+      else
+        printf '%s\n' "Then append \`done [at=<epoch>]: PR {url}\` to the status file and stop."
+      fi
+      cat <<EOF
 That \`done:\` is accepted only when this copy's HEAD - your latest commit - is pushed to your PR branch; the check tests that commit, not merely that a branch moved.
 If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
 Do NOT run /no-mistakes. The configured merge authority decides whether to merge the PR; firstmate relays the outcome.
@@ -724,7 +753,7 @@ EOF
       if [ "$pr" = manual ]; then
         [ -z "$nm_base" ] || nm_base="This task's base branch is \`$base\`, not the repository default: pass \`--base-branch $base_q\` on every \`no-mistakes axi run\` that starts a run, so the pipeline rebases onto that branch, and open the PR against it with \`--base $base_q\`.
 "
-        fm_dod_manual_pr_block "$branch" "$forge_cli" "$draft_check" "$contract_forge$contract_consent$contract_closes" "$nm_base$nm_closes_manual" "$pr_base"
+        fm_dod_manual_pr_block "$branch" "$forge_cli" "$draft_check" "$contract_forge$contract_consent$contract_closes" "$nm_base$nm_closes_manual" "$pr_base" "$id" "$forge"
         return
       fi
       cat <<EOF
@@ -737,6 +766,21 @@ Firstmate will then instruct you to run /no-mistakes to validate and ship a PR.
 That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy.
 ${nm_base}${nm_closes}
 EOF
+      if [ "$forge" = none ]; then
+        printf '%s\n\n' "Pass \`--skip ci\` on every \`no-mistakes axi run\` for this task, so the run ends once the PR is open."
+        fm_nm_driving_block no-ci
+        cat <<EOF
+
+When the run's outcome is passed, passed-with-skips, or passed-with-override, read the PR back from the forge and confirm it is not a draft $draft_check
+A draft cannot be merged, so a done report on one leaves the merge unasked.
+EOF
+        fm_dod_handoff_block "$id"
+        cat <<EOF
+That \`done:\` is accepted only when this copy's HEAD - your latest commit - is one the /no-mistakes run pushed, so commit nothing after the run.
+If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
+EOF
+        return
+      fi
       fm_nm_driving_block "$forge"
       cat <<EOF
 
@@ -863,7 +907,8 @@ fm_dod_should_gate_ship_done() {  # <kind> <mode> <line>
   case "$2" in
     direct-PR|local-only) return 0 ;;
     no-mistakes|'')
-      fm_dod_note_reports_ci_ready "$note" || fm_dod_note_reports_published_change "$note" ;;
+      fm_dod_note_reports_ci_ready "$note" || fm_dod_note_reports_published_change "$note" \
+        || fm_dod_ready_note_url "$note" >/dev/null ;;
     *) return 1 ;;
   esac
 }

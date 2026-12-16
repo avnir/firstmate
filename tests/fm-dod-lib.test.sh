@@ -631,6 +631,20 @@ test_pr_based_dod_draft_check_uses_gh_axi() {
   pass "PR-based DoD draft check uses gh-axi"
 }
 
+# A GitHub or GitLab PR ship stops at the open PR and hands off; a forge binding
+# keeps its own worker-watched contract.
+test_pr_based_dod_hands_off_instead_of_watching() {
+  local mode out
+  for mode in direct-PR no-mistakes; do
+    out="$TMP_ROOT/dod-handoff-$mode.md"
+    DATA="$TMP_ROOT/data" fm_dod_block "$mode" handoff-task > "$out"
+    assert_grep "$TMP_ROOT/data/handoff-task/handoff.md" "$out" "$mode: the handoff file is not named"
+    assert_no_grep 'PR {url} checks green' "$out" "$mode: the worker still has to report CI green"
+  done
+  assert_grep '--skip ci' "$TMP_ROOT/dod-handoff-no-mistakes.md" "no-mistakes still monitors CI"
+  pass "PR-based ships on GitHub or GitLab write a handoff and stop without watching CI"
+}
+
 # A scout spawned on a named base keeps that base through promotion: the ship
 # instructions start from it, a PR targets it, and a local-only landing
 # fast-forwards it.
@@ -709,6 +723,7 @@ test_standalone_local_only_needs_project_ref
 test_non_done_lines_are_not_gated
 test_fenced_and_indented_captain_lines_are_not_intent
 test_pr_based_dod_draft_check_uses_gh_axi
+test_pr_based_dod_hands_off_instead_of_watching
 test_promotion_keeps_the_recorded_base_branch
 
 # The launch role is the generated text a worker receives. It must keep the

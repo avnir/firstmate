@@ -710,9 +710,9 @@ test_pr_manual_brief_hands_the_pr_text_to_the_worker() {
   # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
   assert_grep 'gh-axi pr create' "$brief" "the worker was not told to open the PR itself"
   assert_grep 'Never post a comment or review' "$brief" "the worker was not kept from posting comments"
-  # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
-  assert_grep 'gh-axi pr checks <number> --watch' "$brief" "the worker was not told how to wait for the PR's checks"
-  assert_grep 'done [at=<epoch>]: PR {url} checks green' "$brief" "the CI-green ready report was lost"
+  assert_no_grep 'pr checks <number> --watch' "$brief" "the worker was still told to wait for the PR's checks"
+  assert_grep "data/pr-manual-b1/handoff.md" "$brief" "the worker was not told to write the handoff file"
+  assert_grep 'done [at=<epoch>]: PR {url}' "$brief" "the ready report was lost"
   assert_grep 'is one the /no-mistakes run pushed' "$brief" "the named-head rule was lost"
   assert_grep 'ask-user findings are never yours to answer' "$brief" "the ask-user escalation rule was lost"
   assert_no_grep 'checks-passed' "$brief" "the worker was told to wait for a return its skipped ci step never gives"
@@ -1623,17 +1623,11 @@ test_forge_gerrit_changes_what_no_mistakes_means() {
        emit { print }
        emit && /hard rule violation\.$/ { exit }' "$plain" > "$TMP_ROOT/forge-dod/plain-middle"
   [ -s "$TMP_ROOT/forge-dod/gerrit-middle" ] || fail "the gerrit brief carries no pipeline-driving section to compare"
-  # Only the two statements about a green PR differ: the ci step is skipped on
-  # this forge, so there is no checks-passed return to wait for.
-  grep -q "reports the green PR" "$TMP_ROOT/forge-dod/plain-middle" \
-    || fail "the default contract lost the green-PR return statement the comparison removes"
+  # Neither waits for a checks-passed return: the ci step is skipped on this
+  # forge, and a default-forge worker hands off at the open PR.
   assert_no_grep "checks-passed" "$TMP_ROOT/forge-dod/gerrit-middle" \
     "the gerrit worker was told to wait for a checks-passed return its skipped ci step never gives"
-  # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
-  grep -v "reports the green PR" "$TMP_ROOT/forge-dod/plain-middle" \
-    | sed 's/; once checks are green it returns `checks-passed` immediately, and if it refuses/; if it refuses/' \
-    > "$TMP_ROOT/forge-dod/plain-middle-no-pr"
-  cmp -s "$TMP_ROOT/forge-dod/gerrit-middle" "$TMP_ROOT/forge-dod/plain-middle-no-pr" \
+  cmp -s "$TMP_ROOT/forge-dod/gerrit-middle" "$TMP_ROOT/forge-dod/plain-middle" \
     || fail "the forge changed the forge-independent half of the pipeline contract"
   pass "forge=gerrit: no-mistakes runs with its forge steps skipped, recovers its fixes, then publishes one change"
 }

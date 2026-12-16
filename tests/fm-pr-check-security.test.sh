@@ -1580,6 +1580,21 @@ test_watcher_sweep_records_a_reported_pr() {
     || fail "the watcher sweep did not record the reported PR"
   fm_pr_poll_artifacts_valid "$state" task-a "$POLL" || fail "the watcher sweep did not arm the reported PR's merge poll"
 
+  dir=$(make_case watcher-scan-handoff)
+  state="$dir/home/state"
+  write_task_meta "$dir"
+  mkdir -p "$dir/home/data/task-a"
+  : > "$dir/home/data/task-a/handoff.md"
+  printf '%s\n' 'done [at=2]: PR https://github.com/o/r/pull/7' > "$state/task-a.status"
+  add_stop_custom_check "$dir"
+  set +e
+  run_watcher_bounded "$dir/home" "$dir/fakebin" > "$dir/watch.out" 2> "$dir/watch.err"
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || fail "the handoff watcher failed: $(cat "$dir/watch.err")"
+  fm_pr_poll_artifacts_valid "$state" task-a "$POLL" \
+    || fail "the watcher sweep did not arm a handoff lane's merge poll without config/pr-register-scan"
+
   dir=$(make_case watcher-scan-refusal)
   state="$dir/home/state"
   : > "$dir/home/config/pr-register-scan"

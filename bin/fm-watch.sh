@@ -4701,8 +4701,14 @@ while :; do
     # Record each PR a task reported but nobody recorded, so its merge poll
     # below runs in this same sweep (bin/fm-pr-check.sh owns the scan).
     pr_register_reason=
-    if [ -e "$CONFIG/pr-register-scan" ]; then
-      FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" run_check_capture "$SCRIPT_DIR/fm-pr-check.sh" scan || exit 1
+    # A handoff lane (bin/fm-park.sh) is scanned without the flag: nobody else
+    # may be left to arm the poll its checks watch needs.
+    pr_scan=()
+    if [ -e "$CONFIG/pr-register-scan" ]; then pr_scan=(scan)
+    elif compgen -G "$DATA/*/handoff.md" >/dev/null; then pr_scan=(scan handoff)
+    fi
+    if [ "${#pr_scan[@]}" -gt 0 ]; then
+      FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" run_check_capture "$SCRIPT_DIR/fm-pr-check.sh" "${pr_scan[@]}" || exit 1
       # The scan queued each notice itself, before marking it as sent; only a
       # scan cut at the check bound, the line run_check_capture writes, is queued here.
       [ -z "$FM_CHECK_RESULT" ] || pr_register_reason="check: pr-register: $FM_CHECK_RESULT"

@@ -109,6 +109,10 @@ printf '%s\n' "\$*" >> "$world/teardown.log"
 if [ -e "$world/teardown.refuse" ]; then echo "REFUSED: worktree has work not on any remote and not landed." >&2; exit 1; fi
 echo "Torn down \$1"
 SH
+  cat > "$fakebin/fm-pr-merge.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$world/merge.log"
+SH
   # The lane's tmux window: no server by default (the agent is dead), and a
   # live claude in the foreground while $world/agent.alive exists.
   cat > "$fakebin/tmux" <<SH
@@ -144,6 +148,7 @@ run_park() {  # <world> <args...>
       FM_PARK_CONTROL_BIN="$world/fakebin/fm-control.sh" \
       FM_PARK_TEARDOWN_BIN="$world/fakebin/fm-teardown.sh" \
       FM_PARK_CREW_STATE_BIN="$world/fakebin/fm-crew-state.sh" \
+      FM_PARK_MERGE_BIN="$world/fakebin/fm-pr-merge.sh" \
       FM_PARK_QUIET_SECS="${FM_TEST_QUIET:-900}" \
       PATH="$world/fakebin:$PATH" "$PARK" "$@"
   fi
@@ -151,6 +156,7 @@ run_park() {  # <world> <args...>
     FM_PARK_CONTROL_BIN="$world/fakebin/fm-control.sh" \
     FM_PARK_TEARDOWN_BIN="$world/fakebin/fm-teardown.sh" \
     FM_PARK_CREW_STATE_BIN="$world/fakebin/fm-crew-state.sh" \
+    FM_PARK_MERGE_BIN="$world/fakebin/fm-pr-merge.sh" \
     FM_PARK_QUIET_SECS="${FM_TEST_QUIET:-900}" \
     PATH="$world/fakebin:$PATH" "$PARK" "$@"
 }
@@ -1328,6 +1334,97 @@ test_land_waits_for_an_action_under_way() {
   pass "a merge-time cleanup waits for a relaunch of the same lane that is under way"
 }
 
+# A handoff lane in a home with neither park flag, parked by the tick while CI
+# is still running.
+handoff_world() {  # <name> <yolo> [<auto-merge line>]
+  local w out
+  w=$(make_world "$1" "$GH_URL")
+  printf 'yolo=%s\n' "$2" >> "$w/state/lane.meta"
+  mkdir -p "$w/data/lane"
+  printf 'handoff-body\n%s\n' "${3:-Auto-merge: yes}" > "$w/data/lane/handoff.md"
+  gh_fixture "$w/gh.1.json" 'rollup="PENDING"'
+  out=$(run_park "$w" tick 2>&1)
+  wait_until "handoff park of $1" handoff_parked "$w"
+  [ -z "$out" ] || fail "$1: the park tick printed $out"
+  printf '%s\n' "$w"
+}
+handoff_parked() {
+  [ -f "$1/state/lane.review-park" ] && ! grep -q '^pending=' "$1/state/lane.review-park" \
+    && [ ! -e "$1/state/.review-park-lane.lock" ]
+}
+wait_until() {  # <label> <command...>
+  local label=$1 i=0
+  shift
+  until "$@"; do
+    i=$((i + 1))
+    [ "$i" -lt 200 ] || fail "timed out waiting for $label"
+    sleep 0.1
+  done
+}
+
+test_handoff_lane_parks_before_ci_and_merges_on_green() {
+  local w out head
+  w=$(handoff_world handoff-merge on) || exit 1
+  head=$(cat "$w/head")
+  [ "$(cat "$w/control.log")" = "lane exit" ] || fail "handoff: the agent was not stopped: $(cat "$w/control.log")"
+  out=$(run_park "$w" tick 2>&1)
+  [ -z "$out" ] && [ ! -e "$w/merge.log" ] || fail "handoff: acted while CI was running: $out"
+  gh_fixture "$w/gh.1.json"
+  out=$(run_park "$w" tick 2>&1)
+  wait_until "merge of $w" test -s "$w/merge.log"
+  wait_until "merge action to finish" test ! -e "$w/state/.review-park-lane.lock"
+  [ -z "$out$(run_park "$w" tick 2>&1)" ] || fail "handoff: a landed merge was reported twice"
+  [ "$(cat "$w/merge.log")" = "lane $GH_URL --expected-head $head" ] || fail "handoff: merge call $(cat "$w/merge.log")"
+  run_park "$w" tick >/dev/null 2>&1
+  [ "$(wc -l < "$w/merge.log" | tr -d ' ')" = 1 ] || fail "handoff: merged twice"
+  pass "a handoff lane parks without opt-in before CI finishes and merges once on green under yolo"
+}
+
+test_handoff_green_without_merge_authority_is_reported_once() {
+  local w out name
+  for name in yolo-off auto-no away; do
+    case "$name" in
+      yolo-off) w=$(handoff_world "handoff-$name" off) || exit 1 ;;
+      auto-no) w=$(handoff_world "handoff-$name" on 'Auto-merge: no - billing') || exit 1 ;;
+      away) w=$(handoff_world "handoff-$name" on) || exit 1; : > "$w/state/.afk-contract" ;;
+    esac
+    gh_fixture "$w/gh.1.json"
+    out=$(run_park "$w" tick 2>&1)
+    case "$out" in "ready lane: PR $GH_URL is green at "*) ;; *) fail "$name: $out" ;; esac
+    out=$(run_park "$w" tick 2>&1)
+    [ -z "$out" ] && [ ! -e "$w/merge.log" ] || fail "$name: repeated or merged: $out"
+  done
+  pass "a green handoff lane without yolo, worker clearance, or a present captain is reported once and never merged"
+}
+
+test_handoff_failure_is_reported_and_resume_seeds_a_fresh_worker() {
+  local w out later
+  later=$(date -u -v+1H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)
+  w=$(handoff_world handoff-fail on) || exit 1
+  gh_fixture "$w/gh.1.json" 'rollup="PENDING"' comments="[{\"author\":{\"login\":\"vercel\",\"__typename\":\"Bot\"},\"createdAt\":\"$later\",\"updatedAt\":\"$later\"}]"
+  out=$(run_park "$w" tick 2>&1)
+  [ -z "$out" ] || fail "handoff: a bot comment was reported: $out"
+  gh_fixture "$w/gh.1.json" 'rollup="FAILURE"'
+  out=$(run_park "$w" tick 2>&1)
+  case "$out" in "checks-failed lane: PR $GH_URL: checks are failing on "*) ;; *) fail "handoff: $out" ;; esac
+  out=$(run_park "$w" tick 2>&1)
+  [ -z "$out" ] && [ "$(cat "$w/control.log")" = "lane exit" ] || fail "handoff: repeated or relaunched by itself: $out"
+  run_park "$w" resume lane --trigger "test job red" >/dev/null || fail "handoff: resume failed"
+  for want in handoff-body 'What failed: test job red' "$w/data/lane/failure.md"; do
+    grep -qF "$want" "$w/control.log" || fail "handoff: note lacks $want: $(cat "$w/control.log")"
+  done
+  [ ! -e "$w/data/lane/handoff.md" ] && [ -f "$w/data/lane/handoff-prev.md" ] || fail "handoff: the old handoff was not moved aside"
+  pass "a failing handoff lane is reported once, and resume gives a fresh worker the handoff and failure log"
+}
+
+test_handoff_stall_is_reported() {
+  local w out
+  w=$(handoff_world handoff-stall on) || exit 1
+  out=$(FM_PARK_HANDOFF_WAIT_SECS=0 run_park "$w" tick 2>&1)
+  case "$out" in "waiting lane: PR $GH_URL is still not ready: CI is pending"*) ;; *) fail "stall: $out" ;; esac
+  pass "a handoff lane whose checks never finish is reported instead of waiting silently"
+}
+
 fm_test_run \
   test_github_gate_clean_and_each_unclean_condition \
   test_github_gate_uses_merge_guard_check_supersession \
@@ -1367,4 +1464,8 @@ fm_test_run \
   test_killed_cleanup_is_retried_and_reported_once \
   test_stale_cleanup_request_for_another_pr_is_dropped \
   test_reports_survive_until_their_wake_is_recorded \
-  test_land_waits_for_an_action_under_way
+  test_land_waits_for_an_action_under_way \
+  test_handoff_lane_parks_before_ci_and_merges_on_green \
+  test_handoff_green_without_merge_authority_is_reported_once \
+  test_handoff_failure_is_reported_and_resume_seeds_a_fresh_worker \
+  test_handoff_stall_is_reported

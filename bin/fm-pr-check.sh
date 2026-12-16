@@ -39,7 +39,9 @@
 #
 # scan records every task whose status reports a PR that nobody recorded, so
 # merge monitoring never depends on the supervisor remembering this command.
-# bin/fm-watch.sh runs it at the start of each check sweep. A task reports a PR
+# bin/fm-watch.sh runs it at the start of each check sweep under
+# config/pr-register-scan, and otherwise runs scan handoff, which considers only
+# handoff lanes (data/<id>/handoff.md, bin/fm-park.sh). A task reports a PR
 # only when its newest crew-declared status line (last_crew_status_line in
 # bin/fm-classify-lib.sh) is a done: line in a ready shape
 # (fm_dod_ready_note_url in bin/fm-dod-lib.sh) naming a supported PR URL, so
@@ -73,13 +75,14 @@
 # had a full turn; the first registration of a sweep still runs, and with no
 # time left to fetch it decides on the last-known refs.
 # Usage: fm-pr-check.sh <task-id> <pr-url>
-#        fm-pr-check.sh scan
+#        fm-pr-check.sh scan [handoff]
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 DEGRADED_WATCH_ENABLED=0
 [ ! -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/pr-degraded-watch" ] || DEGRADED_WATCH_ENABLED=1
 
@@ -158,6 +161,7 @@ pr_check_scan() {
     id=${meta##*/}
     id=${id%.meta}
     fm_pr_task_id_valid "$id" || continue
+    [ "${1:-}" != handoff ] || [ -f "$DATA/$id/handoff.md" ] || continue
     kind=$(sed -n 's/^kind=//p' "$meta" | tail -1)
     case "$kind" in secondmate|scout) continue ;; esac
     url=$(pr_check_reported_url "$STATE/$id.status") || continue
@@ -218,8 +222,8 @@ $candidates
 EOF_SCAN
 }
 
-if [ "$#" -eq 1 ] && [ "$1" = scan ]; then
-  pr_check_scan
+if [ "${1:-}" = scan ] && { [ "$#" -eq 1 ] || { [ "$#" -eq 2 ] && [ "$2" = handoff ]; }; }; then
+  pr_check_scan "${2:-}"
   exit 0
 fi
 
@@ -663,3 +667,6 @@ case "$READY_RC" in
   *) printf 'actionable: PR %s is registered but its ready line did not reach the parent channel (rc=%s)\n' "$URL" "$READY_RC" >&2 ;;
 esac
 printf 'armed: state/%s.check.sh\n' "$ID"
+if [ -f "$DATA/$ID/handoff.md" ] && [ "${FM_PR_CHECK_MERGE:-}" != 1 ]; then
+  printf 'handoff: a script watches the checks of this PR; do not present it as ready or merge it until a park-on-review "ready" or merge report arrives\n'
+fi

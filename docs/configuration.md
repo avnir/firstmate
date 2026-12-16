@@ -1071,6 +1071,7 @@ Parking never stops a worker whose newest declared wait is `paused [wait=job]` (
 A worker started with instructions from before the tag writes no tag, so its own-job wait can still park.
 While a park record is still pending, the watcher applies the usual declared-wait rechecks to the lane; a confirmed park stays quiet.
 The full behavior contract and command details are owned by [`bin/fm-park.sh`](../bin/fm-park.sh); the watcher calls its `tick` command on each check sweep.
+A ship worker on GitHub or GitLab stops at the open PR and leaves a handoff file; its lane is parked, watched, and merged or reported by the same script without either flag.
 
 ## PR registration scan (config/pr-register-scan)
 
@@ -1215,6 +1216,7 @@ The optional local, gitignored `config/ready-after-green` presence flag opts a s
 Create it with `touch "$FM_HOME/config/ready-after-green"`; remove it to restore the default.
 It is off by default: without the flag, `bin/fm-pr-check.sh` publishes the line when it registers the PR, whatever the state of the checks.
 With the flag present and a `no-mistakes` task, registration still records the PR and arms the merge poll, but publishes the line only when the last `done` line in the child's status reports `PR <url> checks green` for that same PR, with any text around it.
+A worker that left a handoff file never reports green itself; [`bin/fm-park.sh`](../bin/fm-park.sh) publishes the green line when it finds the PR ready and does not merge it.
 A registration made earlier publishes nothing, and registering again after the green report publishes the line.
 The `direct-PR` and `local-only` modes and Gerrit changes are unaffected.
 The child's own `done` line still reaches the parent through `bin/fm-inactive-reconcile.sh`.
