@@ -8049,6 +8049,10 @@ if [ -n "$WORKER_ACCOUNT" ]; then
 elif [ "$HARNESS" = claude ] && [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
   LAUNCH="CLAUDE_CONFIG_DIR=$(shell_quote "$CLAUDE_CONFIG_DIR") $LAUNCH"
 fi
+CLAUDE_COMPACT_ENV=CLAUDE_CODE_AUTO_COMPACT_WINDOW=150000
+if [ "$HARNESS" = claude ] && [ "$KIND" != secondmate ]; then
+  LAUNCH="$CLAUDE_COMPACT_ENV $LAUNCH"
+fi
 # Like CLAUDE_CONFIG_DIR above, FM_HOME cannot be left to pane inheritance:
 # every worker gets its home explicitly, or its bin/*.sh scripts fall back to
 # their own code root as the home.
@@ -8239,6 +8243,7 @@ if [ "$BACKEND" = t3code ]; then
   fi
   if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     T3CODE_ENV+=("FM_TASK_ID=$ID" "FM_HOME=$FM_HOME")
+    [ "$HARNESS" != claude ] || T3CODE_ENV+=("$CLAUDE_COMPACT_ENV")
   fi
   if [ -n "$SPAWN_TRACEPARENT" ] && spawn_record_traceparent; then
     T3CODE_ENV+=("TRACEPARENT=$SPAWN_TRACEPARENT")

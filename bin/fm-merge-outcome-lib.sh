@@ -77,7 +77,12 @@ fm_merge_outcome_report() {  # <home> <state> <task-id> <pr-url> <origin> [autho
   [ -d "$state" ] && [ ! -L "$state" ] || return 1
 
   if destination=$(fm_parent_channel_destination "$home" "$state"); then
-    line="done [key=merged-$id]: merged $id $FM_PR_URL$suffix"
+    if fm_parent_defer_pr "$state/$id.meta" "$FM_PR_URL"; then
+      # Keep the local wake and merge receipt until teardown reports cleanup.
+      destination=''
+    else
+      line="done [key=merged-$id]: merged $id $FM_PR_URL$suffix"
+    fi
   else
     self_rc=$?
     [ "$self_rc" -eq 1 ] || return 3

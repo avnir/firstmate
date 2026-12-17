@@ -418,6 +418,7 @@ test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint() {
     || fail "a relaunch must not carry a recorded claude session id forward"
   [ "$(journal_field "$dir" rl1 phase)" = complete ] \
     || fail "the transaction journal should end complete"
+  assert_grep "CLAUDE_CODE_AUTO_COMPACT_WINDOW=150000" "$dir/fake/literal" "Claude worker compaction window missing"
   assert_grep "/exit" "$dir/fake/literal" "the previous agent should have been exited"
   assert_grep "cd -- '$dir/wt'" "$dir/fake/keys" "the replacement launch must enter the recorded worktree"
   assert_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "the replacement should have been launched"
@@ -2450,6 +2451,29 @@ test_secondmate_context_restart() {
     printf '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":800000000},"last_token_usage":{"total_tokens":%s}}}}\n' "$1" > "$rollout"
     printf '%s\n' '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1"}}' >> "$rollout"
   }
+  local busy="$ROOT/bin/fm-busy-event.sh"
+  printf 'harness=claude\n' >> "$home/state/$id.meta"
+  printf claude > "$dir/fake/command"
+  printf '{"type":"assistant","message":{"usage":{"cache_read_input_tokens":120000,"input_tokens":1}}}\n' > "$dir/session.jsonl"
+  printf '%s\t%s\tsession\t-\t%s\n' "$gen" "$$" "$dir/session.jsonl" > "$state/.secondmate-context"
+  "$busy" arm "$home/state" "$id" >/dev/null
+  context_tick || fail "busy Claude probe failed"
+  [ ! -s "$dir/fake/literal" ] || fail "cleared a busy Claude"
+  "$busy" apply "$home/state" "$id" idle --current-gen --source claude-hook --event stop
+  printf '%s\n' "$state/.wake-queue" > "$dir/fake/race"
+  context_tick || fail "racing Claude wake probe failed"
+  [ -s "$state/.wake-queue" ] && [ ! -s "$dir/fake/literal" ] || fail "cleared Claude over a wake"
+  rm "$state/.wake-queue" "$dir/fake/race"
+  context_tick || fail "idle Claude probe failed"
+  context_tick || fail "repeat Claude probe failed"
+  [ "$(cat "$dir/fake/literal")" = /clear ] || fail "expected one Claude /clear: $(cat "$dir/fake/literal")"
+  assert_grep 'context-restart tokens=120001 harness=claude' "$home/state/.secondmate-relaunch-$id" "clear was not confirmed"
+  "$busy" retire "$home/state" "$id" --current-gen
+  : > "$dir/fake/literal"
+  : > "$dir/fake/keys"
+  printf 'harness=codex\n' >> "$home/state/$id.meta"
+  printf codex > "$dir/fake/command"
+  printf '%s\t%s\tsession\tt1\t%s\n' "$gen" "$$" "$rollout" > "$state/.secondmate-context"
   complete_turn 119999
   context_tick || fail "small context probe failed"
   complete_turn 120000

@@ -3551,6 +3551,34 @@ configure_secondmate_home() {  # <case-dir> <local|remote> [<parent-home>]
   fi
 }
 
+test_autonomous_pr_reports_once_at_cleanup() {
+  local case_dir channel url=https://github.com/example/repo/pull/7
+  case_dir=$(make_case mate-auto)
+  local PATH="$case_dir/fakebin:$PATH"
+  configure_secondmate_home "$case_dir" remote
+  channel="$case_dir/state/parent-replies.status"
+  write_meta "$case_dir" no-mistakes ship
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  wt_commit_file "$case_dir" feature.txt hello "add feature"
+  add_gh_pr_merged_for_head "$case_dir" "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  (
+    export FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data"
+    export FM_ROOT_OVERRIDE="$ROOT"
+    printf 'done: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
+    "$PR_CHECK" task-x1 "$url" || exit 1
+    "$ROOT/bin/fm-inactive-reconcile.sh" scan || exit 1
+    # shellcheck source=/dev/null
+    . "$ROOT/bin/fm-merge-outcome-lib.sh"
+    fm_merge_outcome_report "$FM_HOME" "$case_dir/state" task-x1 "$url" self yolo || exit 1
+    fm_merge_outcome_report "$FM_HOME" "$case_dir/state" task-x1 "$url" poll yolo || exit 1
+    [ ! -s "$channel" ] || fail "premature outcomes: $(cat "$channel")"
+    run_teardown "$case_dir" || exit 1
+  ) > "$case_dir/stdout" 2> "$case_dir/stderr" || fail "automatic cleanup: $(cat "$case_dir/stderr")"
+  [ "$(sed -E 's/ \[at=[0-9]+\]//' "$channel")" = "done [key=merged-task-x1]: task-x1 merged and cleaned up $url" ] \
+    || fail "expected one cleanup outcome: $(cat "$channel")"
+  pass "autonomous PR reports once after cleanup"
+}
+
 # Registering a PR inside a secondmate home publishes the child's ready line
 # with the canonical URL on the parent channel from fm-pr-check itself, once;
 # a main home publishes nothing.
@@ -6992,6 +7020,7 @@ test_no_mistakes_origin_remote_allows
 test_no_mistakes_truly_unpushed_refuses
 test_no_mistakes_mirror_only_branch_refuses
 test_local_only_force_overrides_unpushed
+test_autonomous_pr_reports_once_at_cleanup
 test_secondmate_pr_registration_publishes_ready_line
 test_secondmate_pr_ready_line_waits_for_green_when_opted_in
 test_secondmate_pr_ready_line_follows_green_report_with_trailing_text

@@ -69,8 +69,8 @@
 #              have no session stop (bin/fm-control-lib.sh
 #              fm_control_backend_exit_supported); interrupt ends its turn.
 #   relaunch   The watcher's optional --idle-context=<observation> requires
-#              the same completed secondmate turn at exit, skips interrupts,
-#              and forces a fresh conversation even on resume-enabled Rex.
+#              the same completed secondmate turn at submission, skips interrupts,
+#              and clears Claude in place or starts Codex fresh even on Rex.
 #              Exit 75 means the idle proof no longer holds.
 #              Transactionally replace the running agent with a new one, in the
 #              SAME worktree - and the same endpoint whenever that endpoint
@@ -824,7 +824,7 @@ idle_context_matches() {
 
 # The metadata lock serializes with local and remote steer publication.
 # Hold both locks only through submit, never across the replacement startup.
-submit_exit() (
+submit_lifecycle() (
   if [ -n "$IDLE_CONTEXT" ]; then
     local meta_lock wake_lock="$WT/state/.wake-queue.lock"
     meta_lock=$(fm_meta_lock_path "$META") || exit 75
@@ -832,6 +832,11 @@ submit_exit() (
     trap 'fm_lock_release "$wake_lock"; fm_lock_release "$meta_lock"' EXIT
     fm_lock_try_acquire "$wake_lock" || exit 75
     idle_context_matches || exit 75
+    if [ "$1" = /clear ]; then
+      # Consume this Stop under the busy lock. A newer turn must win.
+      "$SCRIPT_DIR/fm-busy-event.sh" apply "$STATE" "$ID" idle --current-gen \
+        --if-seq "${IDLE_CONTEXT##*:}" --source claude-hook --event context-clear >/dev/null || exit 75
+    fi
   fi
   fm_backend_send_text_submit "$BACKEND" "$T" "$1" "$EXIT_RETRIES" "$POLL" 1.2 "$LABEL"
 )
@@ -894,7 +899,8 @@ discard_pending_composer() {
   die "task $ID's composer still reads '$state' after $i presses of $key; refusing to type the exit command onto what remains"
 }
 
-# do_exit: stop the running agent, preserving endpoint and worktree. Prints
+# With /clear, share the idle and composer checks and leave Claude running.
+# Otherwise stop the agent, preserving endpoint and worktree. Prints
 # `already-stopped`, `endpoint-gone`, or `stopped`.
 do_exit() {
   local state cmd hazard verdict composer_state cancel absence interrupt_result=not-needed dialog
@@ -965,6 +971,7 @@ do_exit() {
       ;;
   esac
   cmd=$(fm_control_exit_command "$HARNESS" "$OPENCODE_MAJOR")
+  [ "${1:-}" != /clear ] || cmd=/clear
   hazard=$(fm_control_interrupt_hazard_signal "$HARNESS")
   if [ -n "$hazard" ] && rendered_matches "$hazard"; then
     die "task $ID shows the $HARNESS revert picker, where typed text becomes a search and Enter reverts file changes; refusing to type the $cmd exit command. Close it with $(fm_control_interrupt_key "$HARNESS"), never Enter, then retry '$VERB'"
@@ -990,6 +997,12 @@ do_exit() {
       die "task $ID's composer state is '$composer_state', not proven empty; refusing to type the $cmd exit command because it could concatenate onto existing text. Clear the composer, then retry '$VERB'"
       ;;
   esac
+  if [ "$cmd" = /clear ]; then
+    verdict=$(submit_lifecycle "$cmd") || return $?
+    [ "$verdict" = empty ] || die "could not confirm /clear submission for $ID ($verdict)"
+    printf 'submitted /clear to %s\n' "$ID"
+    return 0
+  fi
   # The submit verdict is NOT the postcondition here: a successful exit command
   # destroys the composer the verdict is read from, so a post-exit read can
   # legitimately report anything. Only a hard transport failure aborts; the
@@ -1013,7 +1026,7 @@ do_exit() {
       fi
       ;;
     *)
-      verdict=$(submit_exit "$cmd") || {
+      verdict=$(submit_lifecycle "$cmd") || {
         [ "$?" != 75 ] || [ -z "$IDLE_CONTEXT" ] || exit 75
         die "the exit command could not be sent to task $ID on $BACKEND"
       }
@@ -1423,6 +1436,10 @@ do_relaunch() {
     # shellcheck source=bin/fm-secondmate-context-lib.sh
     . "$SCRIPT_DIR/fm-secondmate-context-lib.sh"
     idle_context_matches || exit 75
+    if [ "$HARNESS" = claude ]; then
+      do_exit /clear
+      return
+    fi
     export FM_CONTROL_FRESH_SESSION=1
   fi
 
