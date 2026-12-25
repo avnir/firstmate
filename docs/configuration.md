@@ -1811,7 +1811,7 @@ The host checks the same observation again immediately before submitting `/clear
 New work, unread wakes or child signals, unacknowledged steers, outstanding replies, open decisions and active merge or landing locks defer the restart.
 Missing or stale evidence leaves the session alone.
 Claude stays in the same process and its SessionStart hook restores the digest.
-Claude ship and scout launches use `CLAUDE_CODE_AUTO_COMPACT_WINDOW=150000` for automatic compaction.
+Claude ship and scout launches use `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000` for automatic compaction.
 For Codex the [ordinary relaunch](agent-control.md#transactional-relaunch) starts a fresh conversation in the same home with the recorded profile and runs session start against durable state.
 The primary logs each success to `state/.secondmate-relaunch-<id>` as `context-restart` with the count and harness.
 To bound a loop if the startup digest alone exceeds the limit, successful context restarts use the liveness attempt limit and window with a separate count from dead endpoint recovery.

@@ -418,7 +418,7 @@ test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint() {
     || fail "a relaunch must not carry a recorded claude session id forward"
   [ "$(journal_field "$dir" rl1 phase)" = complete ] \
     || fail "the transaction journal should end complete"
-  assert_grep "CLAUDE_CODE_AUTO_COMPACT_WINDOW=150000" "$dir/fake/literal" "Claude worker compaction window missing"
+  assert_grep "CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000" "$dir/fake/literal" "Claude worker compaction window missing"
   assert_grep "/exit" "$dir/fake/literal" "the previous agent should have been exited"
   assert_grep "cd -- '$dir/wt'" "$dir/fake/keys" "the replacement launch must enter the recorded worktree"
   assert_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "the replacement should have been launched"
