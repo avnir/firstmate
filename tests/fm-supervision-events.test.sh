@@ -238,6 +238,48 @@ fm_write_meta "$STATE_DIR/tk3.meta" "window=default:wG:pQ" "backend=herdr" "kind
 ) || exit 1
 pass "foreground checkpoints bound native waits by the heartbeat and interrupt them for queued wakes"
 
+# The opt-in fast wake must keep the computed budget and the checkpoint, on both waits.
+fast_wake_checkpoint_case() {  # <backend> <ring|queue>
+  reset_state
+  rm -f "$TMP/budget" "$TMP/expired" "$STATE_DIR/.watch-doorbell"
+  fm_write_meta "$STATE_DIR/tk3.meta" "window=default:wG:pQ" "backend=$1" "kind=ship"
+  (
+    unset -f sleep
+    # shellcheck disable=SC2329 # Runtime override called by the isolated watcher.
+    fm_backend_wait_transition() {
+      printf '%s\n' "$3" > "$TMP/budget"
+      sleep "$3"
+      touch "$TMP/expired"
+      return 1
+    }
+    touch "$STATE_DIR/.last-check" "$STATE_DIR/.last-heartbeat"
+    # shellcheck disable=SC2034 # Read by the sourced watcher.
+    FAST_WAKE_ENABLED=1
+    # shellcheck disable=SC2034 # Read by the sourced watcher.
+    WATCH_DOORBELL_SEEN=
+    (
+      sleep 1.5
+      if [ "$2" = ring ]; then
+        printf 'token\n' > "$STATE_DIR/.watch-doorbell"
+      else
+        fm_wake_append check queued 'check: queued during fast wait'
+      fi
+    ) &
+    started=$SECONDS
+    FM_WATCH_FOREGROUND_CHECKPOINT=1 POLL=60 CHECK_INTERVAL=30 event_wait_or_sleep 10
+    [ $((SECONDS - started)) -lt 7 ] || fail "fast wake with a checkpoint slept through a $2 on $1"
+    [ ! -e "$TMP/expired" ] || fail "fast wake with a checkpoint ran out the native wait on $1"
+    if [ "$1" = herdr ]; then
+      [ "$(cat "$TMP/budget")" -le 10 ] || fail "fast wake ignored the computed budget"
+    fi
+  ) || exit 1
+}
+for b in herdr tmux; do
+  fast_wake_checkpoint_case "$b" ring
+  fast_wake_checkpoint_case "$b" queue
+done
+pass "foreground checkpoints with fast wake keep the computed budget and end on a doorbell or a queued wake"
+
 # --- event_wait_or_sleep: a tmux-only home never runs the event path ----------
 
 reset_state
