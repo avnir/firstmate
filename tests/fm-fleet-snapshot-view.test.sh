@@ -1200,6 +1200,8 @@ test_home_summary_pending_landing() {
   printf 'fm-pr-poll-retirement-v1\nreview\ngithub\nhttps://github.com/example/alpha/pull/42\ngithub.com\nexample/alpha\n42\n%064d\n%064d\n1:2\n1:3\n%064d\n1:4\nmerged\n' \
     0 0 0 > "$home/state/review.pr-poll-retirement"
   chmod 600 "$home/state/review.pr-poll-retirement"
+  # A ready PR's head must be pushed, or its done report is refused.
+  git -C "$repo" update-ref refs/remotes/origin/topic topic
   printf 'done: PR https://github.com/example/alpha/pull/43\n' > "$home/state/review.status"
   out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
   printf '%s' "$out" | jq -e '
