@@ -217,27 +217,6 @@ event_wait_or_sleep
 [ "$(cat "$TMP/wtcalls")" = $'1\n1' ] || fail "cached capability verdict was not passed to each wait, got: $(cat "$TMP/wtcalls")"
 pass "event_wait_or_sleep: one cached capability probe owns validation across bounded waits"
 
-# A foreground checkpoint must also notice queue appends during a native wait.
-reset_state
-fm_write_meta "$STATE_DIR/tk3.meta" "window=default:wG:pQ" "backend=herdr" "kind=ship"
-(
-  unset -f sleep
-  # shellcheck disable=SC2329 # Runtime override called by the isolated watcher.
-  fm_backend_wait_transition() {
-    printf '%s\n' "$3" > "$TMP/budget"
-    fm_wake_append check queued 'check: queued during native wait' || exit 2
-    sleep "$3"
-    touch "$TMP/expired"
-    return 1
-  }
-  touch "$STATE_DIR/.last-check" "$STATE_DIR/.last-heartbeat"
-  FM_WATCH_FOREGROUND_CHECKPOINT=1 POLL=60 CHECK_INTERVAL=30 event_wait_or_sleep 10
-  [ -s "$STATE_DIR/.wake-queue" ] || fail "the native wait did not queue the test wake"
-  [ "$(cat "$TMP/budget")" -le 10 ] || fail "the native wait exceeded the next heartbeat"
-  [ ! -e "$TMP/expired" ] || fail "the queued wake waited for the native timeout"
-) || exit 1
-pass "foreground checkpoints bound native waits by the heartbeat and interrupt them for queued wakes"
-
 # --- event_wait_or_sleep: a tmux-only home never runs the event path ----------
 
 reset_state

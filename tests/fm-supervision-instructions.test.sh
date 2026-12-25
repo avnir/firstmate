@@ -14,10 +14,6 @@ test_selected_harness_block_only() {
   assert_contains "$out" "SUPERVISION OPERATING INSTRUCTIONS - primary harness: codex" "codex heading missing"
   assert_contains "$out" "Mode: Codex foreground checkpoint." "codex snippet missing"
   assert_contains "$out" "bin/fm-watch-checkpoint.sh" "codex checkpoint helper missing"
-  assert_contains "$out" '// @exec: {"yield_time_ms": 300000}' "codex cell must cover the foreground checkpoint"
-  assert_contains "$out" "empty \`write_stdin\`" "codex must wait on the original running command"
-  assert_contains "$out" "\`functions.wait\` on the same cell with \`yield_time_ms: 300000\`" "codex must keep the long yield on resume"
-  assert_contains "$out" 'shorten the tool wait to that deadline' "an earlier deadline must take precedence"
   assert_not_contains "$out" "Mode: Claude Stop-hook-owned supervision." "renderer printed the claude snippet too"
   assert_not_contains "$out" "Mode: Pi extension background wake." "renderer printed the pi snippet too"
   pass "renderer prints exactly the selected harness block"
@@ -41,7 +37,6 @@ test_supervision_host_protocol_on_a_claude_home_unless_off() {
     "a claude home without config/supervision-host must render exactly what an opted-in claude home renders"
   assert_contains "$hosted" "- Supervision host: on;" "an opted-in claude home did not render the host state line"
   assert_contains "$hosted" "Mode: Claude Stop-hook-owned supervision." "the host protocol replaced the claude protocol instead of adding to it"
-  assert_not_contains "$hosted" "yield_time_ms" "the Codex wait leaked into Claude Stop supervision"
   assert_contains "$hosted" "supervision-host: cycle boundary" "the host protocol did not tell main how to handle a park boundary"
   assert_contains "$hosted" "never run the return from it" "the host protocol did not say a handed-back wake is not the captain's return"
   [ "$(printf '%s\n' "$hosted" | grep -vF -e '- Supervision host: on;' | head -n "$(printf '%s\n' "$plain" | wc -l)")" = "$plain" ] \
@@ -295,7 +290,6 @@ test_cross_harness_ordinary_continuation_and_repair_matrix() {
   out=$("$RENDER" --harness codex --repair-line)
   assert_contains "$out" "foreground checkpoint" "codex recovery line lost its checkpoint repair"
   assert_contains "$out" "bin/fm-watch-checkpoint.sh" "codex recovery line lost the checkpoint command"
-  assert_contains "$out" "300000 ms" "codex recovery must keep the long tool wait"
 
   pass "renderer preserves every harness ordinary-continuation and missing-cycle repair path"
 }
@@ -320,7 +314,6 @@ SH
   assert_contains "$ordinary" "bin/fm-codex-stop-park.sh" "a parked codex ordinary-wake line lost the Stop-hook owner"
   assert_contains "$ordinary" "do not arm another cycle" "a parked codex ordinary-wake line does not forbid a model re-arm"
   assert_not_contains "$ordinary" "bin/fm-watch-checkpoint.sh" "a parked codex ordinary-wake line must not send the model to a foreground checkpoint"
-  assert_not_contains "$out" "yield_time_ms" "a parked codex session must not poll"
   printf '#!/usr/bin/env bash\nexit 1\n' > "$code/bin/fm-codex-stop-park.sh"
   ordinary=$(FM_HOME="$home" "$code/bin/fm-supervision-instructions.sh" --harness codex | grep -F -- '- Ordinary wake:')
   assert_contains "$ordinary" "bin/fm-watch-checkpoint.sh" "a codex session without the park must keep the foreground checkpoint line"

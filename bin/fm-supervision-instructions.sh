@@ -133,6 +133,7 @@ case "$HARNESS" in
     ;;
 esac
 
+checkpoint_seconds=${FM_CODEX_WATCH_CHECKPOINT:-180}
 pi_ext="$FM_ROOT/.pi/extensions/fm-primary-pi-watch.ts"
 pi_turnend_ext="$FM_ROOT/.pi/extensions/fm-primary-turnend-guard.ts"
 omp_ext="$FM_ROOT/.omp/extensions/fm-primary-omp-watch.ts"
@@ -225,7 +226,7 @@ repair_line() {
       if [ "$CODEX_PARK" -eq 1 ]; then
         printf '%s%s\n' "$prefix" 'watcher supervision is owned by the Codex asynchronous Stop park; inspect state/.codex-park.json and the native hook registration before ending blind.'
       else
-        printf '%s%s%s%s\n' "$prefix" 'repair missing watcher supervision with a foreground checkpoint: bin/fm-watch-checkpoint.sh' "${FM_CODEX_WATCH_CHECKPOINT:+ --seconds $FM_CODEX_WATCH_CHECKPOINT}" '. Use the Codex foreground wait protocol (300000 ms unless a deadline is sooner).'
+        printf '%s%s%s%s\n' "$prefix" 'repair missing watcher supervision with a foreground checkpoint: bin/fm-watch-checkpoint.sh --seconds ' "$checkpoint_seconds" '.'
       fi
       ;;
     pi|pi-signed)

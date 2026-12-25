@@ -364,7 +364,7 @@ The checkpoint passes it as the boundary and reports the boundary as its ordinar
 
 | Posture | Checkpoint bound |
 |---|---|
-| Attended | [`FM_CODEX_WATCH_CHECKPOINT`](configuration.md#environment-variables). |
+| Attended | `FM_CODEX_WATCH_CHECKPOINT` (default 180 seconds). |
 | Away record exists | Raised to `FM_CODEX_WATCH_CHECKPOINT_AWAY` (default 3,600) if longer, then capped at 27,000 seconds so a parked main is not woken every few minutes. |
 
 Because that bound is not a harness timeout, the checkpoint also sets `FM_SUPERVISION_HOST_PARK_LIMIT`.
