@@ -1059,7 +1059,7 @@ Teardown leaves Docker alone by default.
 With the flag set, teardown uses the installed Docker CLI to stop running containers after verifying that each discovered Compose project belongs entirely to the task worktree.
 Discovery, listing, inspection, or stopping that fails or exceeds the 30-second command deadline refuses teardown and retains task state, including with `--force`.
 Add a `database-container=<name>` line to also delete the task's Compose containers, volumes, networks, and same-named Postgres database in that container once the work is proven safe to discard.
-[`bin/fm-teardown.sh`](../bin/fm-teardown.sh) owns the container ownership proof, command deadlines, and refusal diagnostics.
+[`bin/fm-teardown-compose-lib.sh`](../bin/fm-teardown-compose-lib.sh) owns the container ownership proof, command deadlines, and refusal diagnostics.
 
 ## Park on review
 
