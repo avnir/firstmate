@@ -3,7 +3,7 @@
 #
 # Usage:
 #   fm-inactive-reconcile.sh scan [--startup]
-#   fm-inactive-reconcile.sh report <task-id> [--cleaned]
+#   fm-inactive-reconcile.sh report <task-id>
 #   fm-inactive-reconcile.sh acknowledge <fingerprint>
 #
 # This is an adjunct to the existing watcher poll loop and session-start path,
@@ -11,8 +11,7 @@
 # In a secondmate home every `scan` invocation, which is every watcher poll,
 # first runs the LEDGER-FIRST parent delivery: a direct child whose status
 # ledger ends in a whole `done:` or `failed:` line has stated its own outcome,
-# except that autonomous PR successes wait for teardown (--cleaned) and
-# a matching merge receipt. Other outcomes go to the parent at once through
+# so that line is published on the parent channel at once through
 # bin/fm-parent-channel-lib.sh from this unstamped payload:
 #   <state> [key=child-outcome-<child>-<state>-<fp8>]: child <child> <state>: <note> [pr=<url>] [mode=<mode>] [yolo=<posture>] [report=data/<child>/report.md]
 # carrying the child's recorded PR, delivery mode, merge posture, and scout
@@ -35,7 +34,7 @@
 # and failure outcomes from depending on the mate model appending them
 # (docs/secondmate-parent-channel.md). A main home has no parent channel and
 # skips this path: its watcher already signals every child status line.
-# `report <task-id> [--cleaned]` runs that same delivery for one child on behalf of a
+# `report <task-id>` runs that same delivery for one child on behalf of a
 # caller that already holds the child's meta lock, which bin/fm-teardown.sh
 # does before it removes the child's record; it exits 0 when the line is
 # delivered or nothing is owed, and non-zero when the parent channel could not
@@ -538,15 +537,12 @@ claim_inactive_report_for_ledger() { # <task> <incarnation> <state> <ledger-fing
 # the child's meta lock. Returns 0 when the line is delivered, already
 # delivered, or nothing is owed, and 1 when it is owed but the parent channel
 # could not be written (the notice is queued once per record).
-report_child_ledger_locked() { # <id> <meta> [final]
+report_child_ledger_locked() { # <id> <meta>
   local id=$1 meta=$2 status last previous state note pr mode yolo data incarnation fingerprint predecessor_head outcome_key line
   status="$STATE/$id.status"
   last=$(child_terminal_ledger_line "$status") || return 0
   state=$(status_line_verb "$last")
   pr=$(pr_for_task "$meta" "$last" "$status")
-  if [ "$state" = "done" ] && [ "${3:-}" != final ] && fm_parent_defer_pr "$meta" "$pr"; then
-    return 0
-  fi
   incarnation=$(meta_incarnation "$meta")
   fingerprint=$(sha256_text "$incarnation|$id|$state|ledger|$last")
   if [ "$state" = "done" ] && [ ! -f "$(record_path "$fingerprint" reported)" ] \
@@ -612,25 +608,16 @@ ledger_pass() {
   done
 }
 
-# The `report <task-id> [--cleaned]` entry point: the caller holds the child's meta lock.
-report_child() { # <id> [--cleaned]
-  local id=$1 meta pr rc=0
+# The `report <task-id>` entry point: the caller holds the child's meta lock.
+report_child() { # <id>
+  local id=$1 meta rc=0
   mkdir -p "$STATE" "$OUTCOME_DIR" || return 1
   [ ! -L "$OUTCOME_DIR" ] || return 1
   home_secondmate_id >/dev/null || { rc=$?; [ "$rc" -eq 1 ] && return 0; return 1; }
   meta="$STATE/$id.meta"
   [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
   [ "$(meta_field "$meta" kind)" != secondmate ] || return 0
-  pr=$(meta_field "$meta" pr)
-  if [ "${2:-}" = --cleaned ] && fm_parent_defer_pr "$meta" "$pr" &&
-      fm_pr_url_parse "$pr" && fm_pr_poll_merge_already_notified "$STATE" "$id" \
-        "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"; then
-    pr=$FM_PR_URL
-    report_child_ledger_locked "$id" "$meta" || return 1
-    fm_parent_channel_report "$FM_HOME" "$STATE" "done [key=merged-$id]: $id merged and cleaned up $pr"
-    return
-  fi
-  report_child_ledger_locked "$id" "$meta" final
+  report_child_ledger_locked "$id" "$meta"
 }
 
 task_holds_live_work() { # <id> <meta> <timeout> <last-status-line>; 0 when the verdict must be withheld, 3 on timeout
@@ -852,11 +839,11 @@ case "$mode" in
     scan "$2"
     ;;
   report)
-    if ! valid_id "${2:-}" || [[ $# != 2 && ( $# != 3 || ${3:-} != --cleaned ) ]]; then
-      printf 'usage: fm-inactive-reconcile.sh report <task-id> [--cleaned]\n' >&2
+    if [ "$#" -ne 2 ] || ! valid_id "$2"; then
+      printf 'usage: fm-inactive-reconcile.sh report <task-id>\n' >&2
       exit 2
     fi
-    report_child "$2" "${3:-}"
+    report_child "$2"
     ;;
   acknowledge)
     [ "$#" -eq 2 ] || { printf 'usage: fm-inactive-reconcile.sh acknowledge <fingerprint>\n' >&2; exit 2; }

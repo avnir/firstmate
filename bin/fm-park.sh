@@ -710,7 +710,7 @@ cmd_park() {
   ! handoff_lane "$id" \
     || line="paused [at=$(date +%s)]: parked for checks: PR $pr at ${head:0:12}; agent stopped, a script watches the checks"
   status_append "$id" "$line"
-  fm_parent_defer_pr "$STATE/$id.meta" "$pr" || fm_parent_channel_report "$FM_HOME" "$STATE" "$line" >/dev/null 2>&1 || true
+  fm_parent_channel_report "$FM_HOME" "$STATE" "$line" >/dev/null 2>&1 || true
   # A handoff park is routine: it says nothing, so it wakes nobody.
   handoff_lane "$id" || printf 'parked %s: PR %s clean at %s; agent stopped\n' "$id" "$pr" "${head:0:12}"
 }

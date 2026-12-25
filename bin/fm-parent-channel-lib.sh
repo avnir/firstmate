@@ -20,7 +20,7 @@
 #   - bin/fm-pr-check.sh             a registered PR-ready line carrying the
 #                                    canonical URL
 #   - bin/fm-captain-hold.sh         a task held for the captain and its answer
-#   - bin/fm-merge-outcome-lib.sh    a merged PR unless deferred to cleanup
+#   - bin/fm-merge-outcome-lib.sh    a merged PR
 #   - bin/fm-teardown.sh             the child's final ledger line, refusing to
 #                                    remove the child while it is undelivered
 #   - bin/fm-secondmate-report.sh     a marked request's correlated answer,
@@ -144,14 +144,6 @@ fm_parent_channel_outbound_status() {  # <home> <state>
   [ "$FM_PARENT_CHANNEL_ROUTE" = remote ] || return 1
   printf '%s\n' "$destination"
 }
-
-# Approval requests must still reach the parent. Autonomous ships can wait
-# for one outcome after cleanup. Callers source fm-pr-lib.sh.
-fm_parent_defer_pr() (
-  fm_pr_url_parse "$2" && [ "$FM_PR_PROVIDER" != gerrit ] || return 1
-  awk -F= '/^kind=/ {kind=$2} /^mode=/ {mode=$2} /^yolo=/ {yolo=$2}
-    END {exit !(kind=="ship" && (mode=="direct-PR" || mode=="no-mistakes") && yolo=="on")}' "$1"
-)
 
 # Fold <text> onto one bounded line, so a note copied from a child ledger or a
 # hold reason cannot break the channel's line framing.
