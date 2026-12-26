@@ -6,6 +6,46 @@ The [README](../README.md) carries the high-level diagram and a short synopsis.
 This document expands every part of it.
 firstmate's supervisor contract and routing index for conditional procedures is [`AGENTS.md`](../AGENTS.md); this is the human-facing companion.
 
+## Firstmate as an agent distro
+
+firstmate is not a model, not a harness, not a skill, not an MCP server, and not a CLI.
+firstmate is an agent distro for running a crew of agents.
+An agent distro is a portable directory of instructions, skills, tooling, policies, and state conventions that turns a general-purpose agent into a specialized one.
+There is no app to install: the cloned repo is the distro - `AGENTS.md`, bundled firstmate skills, and helper scripts that any terminal coding agent can follow.
+Launching a supported harness inside it for your primary session instantiates your first mate - and makes you the captain.
+
+The first mate is read-only over your projects except for the narrow guarded and captain-approved operations authorized by [hard rule 1](../AGENTS.md#1-identity-and-prime-directives), including fleet sync's guarded safe branch pruning; crewmates make every other project change behind the configured merge authority.
+
+## Task lifecycle at a glance
+
+```
+            you (the captain)
+                  │  chat: requests, decisions, "merge it"
+                  ▼
+ ┌─────────────────────────────────────┐
+ │ firstmate            (this repo)    │
+ │ reads projects/ + firstmate routes  │
+ │ writes guarded backlog/briefs/state │
+ └──┬──────────────┬───────────────┬───┘
+    │ backend sends / status files │
+    ▼              ▼               ▼
+ ┌────────┐   ┌────────┐      ┌────────┐
+ │fm-task1│   │fm-task2│  ... │fm-taskN│   one visible task endpoint each
+ │crewmate│   │crewmate│      │crewmate│   one autonomous agent each
+ └───┬────┘   └───┬────┘      └───┬────┘
+     ▼            ▼               ▼
+  treehouse worktree, Orca worktree, or isolated secondmate home
+     │
+     ├─ ship: project mode ► PR/local merge ► teardown
+     │
+     └─ scout: report at data/<id>/report.md ► decision inventory ► relay findings ► teardown
+```
+
+You chat with the first mate.
+It routes each request to a crewmate in its own session endpoint and git worktree, supervises the fleet with a zero-token event-driven watcher, and brings you finished PRs, approved local merges, or investigation reports.
+Optional secondmates extend this to persistent local or whole-home remote second mates, dispatch profiles let you steer which harness handles which task, and opt-in Relay lets the same fleet answer public mentions.
+`codex-app` is not a runtime backend yet; [docs/codex-app-backend.md](codex-app-backend.md) owns the Codex App boundary.
+
 ## Event-driven supervision
 
 The declared-wait vocabulary, including the legacy "external wait" label, is owned by [`bin/fm-classify-lib.sh`](../bin/fm-classify-lib.sh); worker declaration instructions and the ship worker's scratch-location and clean-worktree contract are owned by [`bin/fm-brief.sh`](../bin/fm-brief.sh).
@@ -120,11 +160,14 @@ For an ordinary crew that has stopped, the normal-mode watcher first surfaces on
 Live or inconclusive liveness remains fail-open at that initial surface, so a worker genuinely waiting on a decision is never silenced.
 Its later sights are still held to that same bounded cadence rather than re-alarming on every pane-hash change, because the throttle is keyed to the declaration and not to the pane an idle parked worker keeps ticking.
 The pause path still never reads a secondmate's endpoint liveness - dead-or-missing recovery belongs to the dedicated liveness tick above - and a mate is admitted to that same cadence only to serve a status-declared wait's bounded re-surface, so a forgotten `paused:` declaration, or an attended `captain-held` declaration, cannot rot invisibly.
+The default-off [`config/pause-cadence`](configuration.md#pause-cadence-configpause-cadence) flag replaces the ordinary crew's liveness gate and first-sight handling with declaration-based cadence.
 In a home that armed the default-off `config/pause-ceiling` flag, a pause past its ceiling instead opens one keyed decision and leaves that cadence; [`configuration.md`](configuration.md#pause-ceiling-configpause-ceiling) owns that contract.
 Its initial normal-mode status signal still surfaces through the no-verb path, while a daemon-backed away posture self-handles that routine signal and owns later external-wait rechecks.
 Fresh stale panes use the same current-state read before trusting the status log, so an active run or a proven busy worker outranks an old captain-relevant status-log line left behind before validation.
 No-change heartbeats are also benign.
 Separately from heartbeat backoff and wedge handling, the watcher poll runs `bin/fm-inactive-reconcile.sh` on its own bounded cadence, while locked session start sends the same bounded local scan through `bin/fm-startup-network.sh`'s deferred worker so current-state reads never block the digest.
+The normal watcher loop runs the scan on each cycle by default.
+With [fast watcher wake](configuration.md#fast-watcher-wake-configwatch-fast-wake) enabled, a main home's doorbell-interrupted cycle can skip the scan if the last successful scan was less than `FM_POLL` seconds ago.
 In each home the scan considers only that home's long-inactive direct ordinary crewmates, excludes captain-held work, and accepts only `done` or `failed` from `bin/fm-crew-state.sh`.
 It withholds that verdict while the task's endpoint carries a live busy agent or a newer incarnation than the last status line (the script header owns the exact rule).
 Because a terminal outcome is a captain-facing claim, two rules bound what may be built from that read, and which one applies depends on where the reader sourced the state. A state sourced from the pipeline's own RUN STEP is authoritative: the crew's last self-declared word never vetoes it, so a run that failed after the crew wrote `done:` still reaches the captain instead of reaching nobody. A state sourced from the STATUS LOG is built only when that same self-declared word does not contradict it, because there the two records are genuinely comparable and a disagreement is left to ordinary supervision. Either way its pull-request identity comes from the same record as the state rather than from a separately recorded task PR, and a scout, which delivers no pull request, carries none on either path.
