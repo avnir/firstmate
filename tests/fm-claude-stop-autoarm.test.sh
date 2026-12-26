@@ -2104,6 +2104,22 @@ printf 'supervision-host: watcher downtime could not be restored for the main ha
 exit 1
 SH
         ;;
+      unwritable-marker)
+        cat <<'SH'
+mkdir -p "$FM_HOME/state/.watcher-down"
+printf 'signal: fixture.status\n'
+SH
+        ;;
+      superseded-handback)
+        cat <<'SH'
+printf 'pending:handling:fixture-generation\n' > "$FM_HOME/state/.watcher-down"
+: > "$FM_HOME/state/.claude-autoarm-stopfailure-rewake"
+( sleep 1
+  printf 'epoch=999 owner_pid=1 outcome=arming updated_at=%s\nfixture-superseder-identity\n' "$(date +%s)" \
+    > "$FM_HOME/state/.claude-autoarm-epoch" ) &
+printf 'signal: fixture.status\n'
+SH
+        ;;
       benign-refusal)
         cat <<'SH'
 printf 'acked:downtime:fixture-generation\n' > "$FM_HOME/state/.watcher-down"
@@ -2395,6 +2411,83 @@ test_host_lost_handback_beside_a_healthy_watcher_wakes_main() {
   pass "auto-arm: a lost host hand-back beside a healthy watcher wakes main and logs the refusal"
 }
 
+# A marker that cannot be handed back refuses every retry. The unchanged wake is
+# reported a block budget's worth of times and then left in the queue, while a
+# newly queued wake is reported again. Dropping the notice between Stops stands
+# in for the guard, which resets the episode whenever the watcher is healthy.
+test_repeated_rewake_refusal_beside_a_healthy_watcher_does_not_loop() {
+  local dir out status pid identity i want
+  dir=$(make_primary_dir "$TMP_ROOT/host-refusal-repeats")
+  rm -f "$dir/config/supervision-host-off"
+  : > "$dir/state/task.meta"
+  write_host_fixture "$dir" unwritable-marker
+  sleep 60 &
+  pid=$!
+  identity=$(watcher_identity "$dir" "$pid") || fail "could not identify the healthy watcher"
+  record_watcher_lock "$dir" "$pid" "$identity"
+  printf '1\t1\tsignal\tfixture\tfirst\n' > "$dir/state/.wake-queue"
+  for i in 1 2 3 4 5 6; do
+    want=2
+    case "$i" in
+      4|5) want=0 ;;
+      6) printf '2\t2\tsignal\tfixture\tsecond\n' >> "$dir/state/.wake-queue" ;;
+    esac
+    touch "$dir/state/.last-watcher-beat"
+    rm -f "$dir/state/.claude-autoarm-failure-notified"
+    out=$(FM_CLAUDE_TURNEND_BLOCK_BUDGET=3 run_autoarm "$dir" 2>/dev/null); status=$?
+    expect_code "$want" "$status" "refused rewake $i beside a healthy watcher"
+    [ "$want" -eq 0 ] || assert_contains "$out" "signal: fixture.status" "refusal notice $i must carry the wake"
+  done
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  [ "$(grep -c 'try=2 result=refused branch=marker-state marker=unread' "$dir/state/.claude-autoarm-rewake.log")" -eq 6 ] \
+    || fail "every refusal must be logged: $(cat "$dir/state/.claude-autoarm-rewake.log")"
+  pass "auto-arm: a repeated rewake refusal beside a healthy watcher is bounded per wake"
+}
+
+# A newer generation takes over while this hook waits out its StopFailure pace,
+# so its refused rewake belongs to the newer owner: no report, no state change.
+test_superseded_hook_stays_silent_on_a_refused_rewake() {
+  local dir out status pid identity payload
+  dir=$(make_primary_dir "$TMP_ROOT/host-refusal-superseded")
+  rm -f "$dir/config/supervision-host-off"
+  : > "$dir/state/task.meta"
+  write_host_fixture "$dir" superseded-handback
+  sleep 60 &
+  pid=$!
+  identity=$(watcher_identity "$dir" "$pid") || fail "could not identify the healthy watcher"
+  record_watcher_lock "$dir" "$pid" "$identity"
+  touch "$dir/state/.last-watcher-beat"
+  payload='{"session_id":"sess-autoarm","hook_event_name":"StopFailure","error":"connection_failed","transcript_path":"/tmp/sess.jsonl"}'
+  out=$(FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=4 run_autoarm "$dir" "$payload" 2>/dev/null); status=$?
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  expect_code 0 "$status" "a superseded hook must stay silent on a refused rewake"
+  assert_not_contains "$out" "auto-arm FAILED" "a superseded hook must not report the refusal"
+  assert_grep 'pending:handling:fixture-generation' "$dir/state/.watcher-down" "a superseded hook changed the recovery marker"
+  [ "$(epoch_field "$dir" epoch)" = 999 ] || fail "a superseded hook overwrote the newer generation"
+  assert_absent "$dir/state/.claude-autoarm-failure-notified" "a superseded hook opened a failure episode"
+  assert_grep 'try=1 result=refused' "$dir/state/.claude-autoarm-rewake.log" "the superseded hook never reached its rewake commit"
+  assert_no_grep 'try=2' "$dir/state/.claude-autoarm-rewake.log" "a superseded hook retried its rewake"
+  pass "auto-arm: a superseded hook stays silent on a refused rewake"
+}
+
+test_accepted_rewake_is_logged_and_the_log_stays_bounded() {
+  local dir status log
+  dir=$(make_primary_dir "$TMP_ROOT/host-rewake-log")
+  rm -f "$dir/config/supervision-host-off"
+  : > "$dir/state/task.meta"
+  log="$dir/state/.claude-autoarm-rewake.log"
+  awk 'BEGIN { for (i = 0; i < 3000; i++) print "older rewake log line " i }' > "$log"
+  write_host_fixture "$dir" handed-back
+  run_autoarm "$dir" >/dev/null 2>&1; status=$?
+  expect_code 2 "$status" "a normal hand-back must rewake"
+  [ "$(grep -c 'try=1 result=accepted branch=none marker=pending:downtime:fixture-generation' "$log")" -eq 1 ] \
+    || fail "an accepted rewake must leave exactly one log line: $(tail -n 3 "$log")"
+  [ "$(wc -l < "$log")" -le 200 ] || fail "the rewake log was not trimmed"
+  pass "auto-arm: an accepted rewake is logged and the log stays bounded"
+}
+
 test_host_crash_is_retried_then_reported() {
   local dir out status
   dir=$(make_primary_dir "$TMP_ROOT/host-crash")
@@ -2535,6 +2628,9 @@ test_host_benign_rewake_refusal_opens_no_failure_episode
 test_host_lost_handback_notifies_once_per_episode
 test_host_lost_announced_handback_notifies_once_per_episode
 test_host_lost_handback_beside_a_healthy_watcher_wakes_main
+test_repeated_rewake_refusal_beside_a_healthy_watcher_does_not_loop
+test_superseded_hook_stays_silent_on_a_refused_rewake
+test_accepted_rewake_is_logged_and_the_log_stays_bounded
 test_host_crash_is_retried_then_reported
 test_arguments_never_arm
 test_fm_lock_status_still_works_with_shared_lib

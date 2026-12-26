@@ -396,8 +396,12 @@ An owned terminal commit therefore decides the exit:
 - Markerless outcomes commit with the ledger write.
 - The once-per-episode failure notice commits only when its marker is created after the winning failed write in the same critical section.
 
-A generation whose required marker cannot be created is refused and exits 0 silently even after printing.
+A generation whose required notice marker cannot be created is refused and exits 0 silently even after printing, unless that notice carries a refused wake.
 Its terminal ledger entry is superseded by a later firing, which retries the notice.
+
+A refused rewake stays silent only when a newer generation or session owns the cycle, or when main already acknowledged the wake and the queue is empty.
+Otherwise the hook still delivers the wake, even beside a healthy watcher, and bounds repeats for one unchanged wake; the header of `bin/fm-claude-stop-autoarm.sh` owns that procedure.
+Each rewake commit, accepted or refused, leaves one line with its time, marker state, and refusal branch in the size-capped `state/.claude-autoarm-rewake.log`, which is safe to delete.
 
 #### Why the claim boundaries exist
 

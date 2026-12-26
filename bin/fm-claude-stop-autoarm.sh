@@ -94,9 +94,18 @@
 #     the harness delivers the collected stderr only on exit 2, so an owned
 #     terminal commit decides the exit. Markerless outcomes commit with the
 #     ledger write; the failure notice additionally requires its marker write.
-#     A refused generation exits 0 silently even after printing. A close that
-#     reports no actionable reason is benign when a live identity-matched
-#     watcher still has a fresh beacon.
+#     A superseded generation, or a session that lost the lock, exits 0
+#     silently even after printing. A close that reports no actionable reason
+#     is benign when a live identity-matched watcher still has a fresh beacon.
+#   - Refused rewake: while this hook still owns the cycle, a rewake the
+#     recovery marker or ledger refuses is never dropped in silence, unless
+#     main already acknowledged it and the queue is empty. Beside a healthy
+#     watcher the hook hands the episode back to downtime and commits once
+#     more; if that is refused too it delivers the wake with the failure
+#     notice, at most a block budget's worth of times for one unchanged wake.
+#     Without a healthy watcher the failure handling below applies. Every
+#     rewake commit, accepted or refused, leaves one line in the size-capped
+#     state/.claude-autoarm-rewake.log.
 #   - Failure handling: a typed failure is rechecked against the same live,
 #     fresh watcher predicate and retried a bounded number of times in this
 #     hook. Only an exhausted failure with no verified watcher emits one
@@ -182,6 +191,10 @@ STOPFAIL_REWAKE_MARKER="$STATE/.claude-autoarm-stopfailure-rewake"
 STOPFAIL_REWAKE_COOLDOWN=${FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN:-300}
 case "$STOPFAIL_REWAKE_COOLDOWN" in ''|*[!0-9]*) STOPFAIL_REWAKE_COOLDOWN=300 ;; esac
 STOPFAIL_REWAKE_COOLDOWN=$((10#$STOPFAIL_REWAKE_COOLDOWN))
+# One line per rewake commit (header "Refused rewake"). Deleting it is safe: it
+# only restarts the count of notices for an unchanged refused wake.
+REWAKE_LOG="$STATE/.claude-autoarm-rewake.log"
+REWAKE_TRY=0
 # Only this invocation's commit must survive an interruption as a final rewake.
 AUTOARM_COMMITTED_ALARM=0
 # The guard's attended-block budget (bin/fm-turnend-guard.sh --claude owns the
@@ -333,25 +346,47 @@ fi
 MY_GEN=$FM_AUTOARM_MY_GEN
 [ -n "$MY_GEN" ] || exit 0
 
+# Append one line for a rewake commit and keep the log bounded. REWAKE_WAKE
+# identifies the wake by the queued rows and the close's actionable lines.
+autoarm_log_rewake() {  # <accepted|refused> <branch>
+  REWAKE_TRY=$((REWAKE_TRY + 1))
+  REWAKE_WAKE=$({ cat "$STATE/.wake-queue"; grep -E "$ACTIONABLE_RE" "$OUT"; } 2>/dev/null | cksum | cut -d' ' -f1)
+  printf 'at=%s gen=%s try=%s result=%s branch=%s marker=%s wake=%s\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$MY_GEN" "$REWAKE_TRY" "$1" "$2" \
+    "${FM_RECOVERY_MARKER_TOKEN:-unread}" "$REWAKE_WAKE" 2>/dev/null >> "$REWAKE_LOG" || return 0
+  [ "$(wc -c < "$REWAKE_LOG")" -ge 65536 ] || return 0
+  tail -n 200 "$REWAKE_LOG" > "$REWAKE_LOG.tmp.$$" 2>/dev/null \
+    && mv -f "$REWAKE_LOG.tmp.$$" "$REWAKE_LOG" 2>/dev/null
+  rm -f "$REWAKE_LOG.tmp.$$" 2>/dev/null || true
+}
+
 # Commit <outcome> (optionally with the once-per-episode notice marker) for
 # this generation. Success means this generation's translation WINS and the
 # caller exits 2 unconditionally. Markerless outcomes commit with the owned
 # ledger write; a notice wins only when its following marker write succeeds in
-# the same hold. Failure means refused or unverifiable: the caller goes silent
-# (cleanup, exit 0) - the harness discards the collected stderr on exit 0, so
-# even an already-printed banner is never delivered by a losing generation.
+# the same hold. Failure means refused or unverifiable. A caller that lost its
+# generation then goes silent (cleanup, exit 0) - the harness discards the
+# collected stderr on exit 0, so even an already-printed banner is never
+# delivered by a losing generation. A refused rewake whose caller still owns
+# the cycle is an undelivered wake, which the actionable section must report.
 autoarm_commit() {  # <outcome> [marker-file] [interrupted-session-identity]
-  local outcome=$1 marker=${2:-} marker_identity=${3:-} session_pid recovery
+  local outcome=$1 marker=${2:-} marker_identity=${3:-} session_pid recovery rc=0
   stopfailure_pace
   if [ "$outcome" = rewake ]; then
-    fm_session_lock_owned_by_self "$STATE" || return 2
+    FM_RECOVERY_MARKER_TOKEN=
+    fm_session_lock_owned_by_self "$STATE" || { autoarm_log_rewake refused session-lock; return 2; }
     session_pid=$(sed -n '1p' "$STATE/.lock" 2>/dev/null || true)
-    fm_recovery_marker_snapshot "$STATE/.watcher-down" || return 2
+    fm_recovery_marker_snapshot "$STATE/.watcher-down" || { autoarm_log_rewake refused marker-lock; return 2; }
     case "$FM_RECOVERY_MARKER_TOKEN" in
       pending:downtime:*|announced:downtime:*) recovery=${FM_RECOVERY_MARKER_TOKEN##*:} ;;
-      *) return 2 ;;
+      *) autoarm_log_rewake refused marker-state; return 2 ;;
     esac
-    fm_autoarm_write_owned "$STATE" "$MY_GEN" "$outcome" "$marker" "$session_pid" "$recovery" || return
+    fm_autoarm_write_owned "$STATE" "$MY_GEN" "$outcome" "$marker" "$session_pid" "$recovery" || rc=$?
+    case "$rc" in
+      0) autoarm_log_rewake accepted none ;;
+      1) autoarm_log_rewake refused ledger-write; return 1 ;;
+      *) autoarm_log_rewake refused superseded; return "$rc" ;;
+    esac
   else
     fm_autoarm_write_owned "$STATE" "$MY_GEN" "$outcome" "$marker" '' '' "$marker_identity" "$SESSION_ID" || return
   fi
@@ -777,17 +812,36 @@ if [ "$ACTIONABLE" -eq 1 ]; then
     [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
     exit 2
   fi
-  if [ "$HOST_MODE" -eq 1 ] && fm_autoarm_still_owner "$STATE" "$MY_GEN" \
-    && fm_recovery_marker_snapshot "$STATE/.watcher-down" \
-    && [[ "$FM_RECOVERY_MARKER_TOKEN" == pending:handling:* || "$FM_RECOVERY_MARKER_TOKEN" == announced:handling:* ]] \
-    && ! fm_watcher_healthy "$STATE" "$SCRIPT_DIR/fm-watch.sh" "$GRACE" "$FM_HOME"; then
-    [ ! -e "$FAILURE_NOTICE" ] \
-      || autoarm_exit_suppressed 'firstmate watcher auto-arm hand-back still uncommitted - the supervision host returned an actionable wake, but its rewake could not be committed, and the failure episode notice was already consumed'
-    printf 'firstmate watcher auto-arm FAILED - the supervision host returned an actionable wake, but its rewake could not be committed.\n' >&2
-    if autoarm_commit failed "$FAILURE_NOTICE"; then
+  # Header "Refused rewake": silent only when another owner delivers, or main
+  # already acknowledged this wake and nothing is left in the queue.
+  if ! fm_session_lock_owned_by_self "$STATE" || ! fm_autoarm_still_owner "$STATE" "$MY_GEN" \
+    || { [[ "$FM_RECOVERY_MARKER_TOKEN" == acked:* ]] && [ ! -s "$STATE/.wake-queue" ]; }; then
+    [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
+    exit 0
+  fi
+  if fm_watcher_healthy "$STATE" "$SCRIPT_DIR/fm-watch.sh" "$GRACE" "$FM_HOME"; then
+    fm_recovery_marker_handback "$STATE/.watcher-down" || true
+    if autoarm_commit rewake; then
       [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
       exit 2
     fi
+    # autoarm_exit_suppressed would read the healthy watcher as recovery and
+    # drop the wake, so this path bounds its own repeats from the log.
+    if ! fm_autoarm_still_owner "$STATE" "$MY_GEN" \
+      || [ "$(grep -c " try=2 result=refused .* wake=$REWAKE_WAKE\$" "$REWAKE_LOG" 2>/dev/null)" -gt "$BLOCK_BUDGET" ]; then
+      [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
+      exit 0
+    fi
+  elif [ -e "$FAILURE_NOTICE" ]; then
+    autoarm_exit_suppressed 'firstmate watcher auto-arm hand-back still uncommitted - an actionable wake was returned, but its rewake could not be committed, and the failure episode notice was already consumed'
+  fi
+  REWAKE_SOURCE='watcher arm'
+  [ "$HOST_MODE" -eq 0 ] || REWAKE_SOURCE='supervision host'
+  printf 'firstmate watcher auto-arm FAILED - the %s returned an actionable wake, but its rewake could not be committed; state/.claude-autoarm-rewake.log has the reason.\n' "$REWAKE_SOURCE" >&2
+  # A failed notice write must not lose the wake while this hook still owns it.
+  if autoarm_commit failed "$FAILURE_NOTICE" || fm_autoarm_still_owner "$STATE" "$MY_GEN"; then
+    [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
+    exit 2
   fi
   [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
   exit 0
