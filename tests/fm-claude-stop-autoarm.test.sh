@@ -2366,6 +2366,35 @@ test_host_lost_announced_handback_notifies_once_per_episode() {
   pass "auto-arm: a lost host hand-back on an announced marker notifies once per failure episode"
 }
 
+# The same lost hand-back beside a healthy watcher: nothing else reports this
+# close, so a silent refusal here leaves main waiting on a wake it never hears of.
+test_host_lost_handback_beside_a_healthy_watcher_wakes_main() {
+  local dir out status pid identity marker
+  dir=$(make_primary_dir "$TMP_ROOT/host-lost-handback-healthy")
+  rm -f "$dir/config/supervision-host-off"
+  : > "$dir/state/task.meta"
+  write_host_fixture "$dir" lost-handback
+  sleep 60 &
+  pid=$!
+  identity=$(watcher_identity "$dir" "$pid") || fail "could not identify the healthy watcher"
+  record_watcher_lock "$dir" "$pid" "$identity"
+  touch "$dir/state/.last-watcher-beat"
+  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  marker=$(cat "$dir/state/.watcher-down")
+  printf '# after the hook: exit=%s ledger=%s marker=%s\n' "$status" "$(epoch_outcome "$dir")" "$marker"
+  case "$marker" in
+    *:handling:*) printf '# refusal branch: marker-state (a rewake commits only on a downtime marker)\n' ;;
+  esac
+  sed 's/^/# rewake log: /' "$dir/state/.claude-autoarm-rewake.log" 2>/dev/null || true
+  expect_code 2 "$status" "a refused rewake beside a healthy watcher must still wake main"
+  assert_contains "$out" "signal: fixture.status" "the wake must carry its reason line"
+  assert_grep 'result=refused branch=marker-state marker=pending:handling:fixture-generation' \
+    "$dir/state/.claude-autoarm-rewake.log" "the refusal must be logged with its branch and marker state"
+  pass "auto-arm: a lost host hand-back beside a healthy watcher wakes main and logs the refusal"
+}
+
 test_host_crash_is_retried_then_reported() {
   local dir out status
   dir=$(make_primary_dir "$TMP_ROOT/host-crash")
@@ -2505,6 +2534,7 @@ test_host_branch_outcome_rewakes_after_the_need_vanished
 test_host_benign_rewake_refusal_opens_no_failure_episode
 test_host_lost_handback_notifies_once_per_episode
 test_host_lost_announced_handback_notifies_once_per_episode
+test_host_lost_handback_beside_a_healthy_watcher_wakes_main
 test_host_crash_is_retried_then_reported
 test_arguments_never_arm
 test_fm_lock_status_still_works_with_shared_lib
