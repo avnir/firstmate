@@ -74,7 +74,7 @@ Load `session-start-recovery` when the digest reports unfinished checks, actiona
 ## 4. Harness and runtime dispatch
 
 - Load `harness-adapters` before every spawn or recovery and before trust handling, skill invocation, interrupt, exit, resume, or adapter verification.
-- The verified harnesses are `claude`, `codex`, `opencode`, `pi`, `pi-signed`, `grok`, `kimi`, `cursor`, `omp`, and `agy`, plus `muse`, `gemini`, `rovo`, `devin`, `commandcode` (Command Code), `polytoken`, `cortex`, `kiro`, `hermes`, and `abacusai` (Abacus AI CLI) for crewmates and scouts only; never dispatch on an unverified adapter.
+- The verified harnesses are `claude`, `codex`, `opencode`, `pi`, `pi-signed`, `grok`, `kimi`, `cursor`, `omp`, and `agy`, plus `muse`, `gemini`, `rovo`, `devin`, `commandcode` (Command Code), `polytoken`, `cortex`, `kiro`, `hermes`, `abacusai` (Abacus AI CLI), and `quarscope` (QuarScope Harness) for crewmates and scouts only; never dispatch on an unverified adapter.
 - If static `config/crew-harness` or `config/secondmate-harness` names an unverified adapter, report it and fall back only to a verified adapter rather than launching it.
 - Only the captain chooses or changes a worker account pin or declared account list (`config/claude-account`, `config/pi-account`, `config/claude-accounts`, `config/codex-accounts`), so on a pin refusal report the needed login and never edit or remove the file to unblock a spawn.
 
@@ -173,6 +173,7 @@ Write the task-specific brief under section 11 before spawning.
 ### Dispatch and supervision handoff
 
 Spawn only through `bin/fm-spawn.sh` after the profile and backend checks in section 4.
+When the home has `config/crew-opt-in-tools`, pass the extra tools each task needs as `--opt-in-tools` ([`docs/configuration.md`](docs/configuration.md) "Lean worker tools").
 The spawn must resolve a genuine isolated task worktree distinct from the primary checkout; a failed isolation assertion stops the task.
 The spawn itself moves the backlog item to In flight and refuses work with no item (`docs/configuration.md` owns the manual-backend exception).
 After spawning, confirm the worker is processing the brief and handle any trust dialog through `harness-adapters`.
@@ -223,9 +224,10 @@ For every actionable wake, follow the ordinary-wake continuation in the emitted 
 No turn ends blind while work is under way, and turn-end guards are backstops, not permission to omit the live cycle.
 
 - Drain the wake queue first on every wake-handling turn, before peeking, reading beyond the reason line, steering, or starting work; session start is the only exception.
-- Treat the drain's `OPEN DECISIONS` as reconciliation input even with no wake queued, and read `UNREAD STATUS` lines this turn because they are not re-printed.
+- Treat the drain's `OPEN DECISIONS` as reconciliation input even with no wake queued, and read `UNREAD STATUS` lines this turn because they are not re-printed, so by default a completed result (a `done:` line) is presented once.
+- With the opt-in `config/result-replay`, a presented completed result repeats under `UNHANDLED RESULTS` on every later drain until its matching handling acknowledgement; treat that section as completed results still owed handling.
 - A `RECORD DIVERGENCE` is a contradiction between two records, never proof the captain ruled; load `captain-hold-lifecycle`.
-- After handling everything, run the exact `--ack-through` command printed as `WAKE_ACK_REQUIRED`; until then the work stays durable.
+- After handling everything, run the exact `--ack-through` command printed as `WAKE_ACK_REQUIRED`; until then the queued wake rows stay durable, and completed-result text only with `config/result-replay`.
 - After a supervision-branch acknowledgement succeeds or reports already processed, never acknowledge that sequence again.
 - A status line is a wake event, not current state; use `bin/fm-crew-state.sh` when current state matters, especially before re-escalating an old decision, blocker, or pause.
 - `bin/fm-classify-lib.sh` owns the difference between declared `paused:` waits and `blocked:` events needing action.

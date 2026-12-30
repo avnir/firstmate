@@ -99,7 +99,8 @@
 #     is benign when a live identity-matched watcher still has a fresh beacon.
 #   - Refused rewake: while this hook still owns the cycle, a rewake the
 #     recovery marker or ledger refuses is never dropped in silence, unless
-#     main already acknowledged it and the queue is empty. Beside a healthy
+#     main already acknowledged it and the queue is empty, or the opt-in
+#     turn-failure stop below stands. Beside a healthy
 #     watcher the hook hands the episode back to downtime and commits once
 #     more; if that is refused too it delivers the wake with the failure
 #     notice, at most a block budget's worth of times for one unchanged wake.
@@ -120,6 +121,28 @@
 #     consumed block count is over the guard's budget it commits the alarm in
 #     the same owned critical section as its failed-suppressed write and
 #     delivers the one loud final rewake; later generations exit 0.
+#   - StopFailure circuit breaker (opt-in): only while config/claude-turn-failure-stop
+#     exists, a StopFailure whose documented error field names an account,
+#     credential, or configuration error stops continuations at once, and three
+#     consecutive other errors stop them too, so an ordinary transient error
+#     still gets its continuation. state/.claude-turn-failure-count carries the
+#     count across firings. A stop records one keyed claude-turn-failure blocker
+#     in state/supervisor-health.status and on a secondmate's parent channel,
+#     and while it stands no hook commits a continuation, including one an
+#     earlier Stop started; a blocker it cannot record undoes the stop. When a
+#     secondmate's parent channel cannot take the report, the continuation is
+#     kept and "resolving" follows the restored count, so the next failure that
+#     trips the breaker retries the report. "3 reporting <error>" is a stop whose
+#     records are not finished: the next StopFailure, whatever its error, finishes
+#     them for that saved error. A count already at 3 without "reporting" has
+#     reached the parent, so a later failure stops without a new report.
+#     The next ordinary Stop resolves it and resets the count; a resolution it cannot
+#     deliver leaves "resolving" (alone or after a restarted count), which the
+#     next Stop retries while StopFailures count from 0 again. It runs before the
+#     AFK and need gates, because an idle or away mate still owes its parent the
+#     report; a firing that must first recover a stale session lock runs it after
+#     that recovery, which those gates precede. With the flag absent nothing here
+#     runs on StopFailure.
 #   - StopFailure storm bound: an error-ended turn can precede another error
 #     end when the API is still down, and no Stop phase runs to charge the
 #     guard's block budget, so every StopFailure-triggered exit-2
@@ -195,6 +218,7 @@ STOPFAIL_REWAKE_COOLDOWN=$((10#$STOPFAIL_REWAKE_COOLDOWN))
 # only restarts the count of notices for an unchanged refused wake.
 REWAKE_LOG="$STATE/.claude-autoarm-rewake.log"
 REWAKE_TRY=0
+TURN_FAILURE_COUNT="$STATE/.claude-turn-failure-count"
 # Only this invocation's commit must survive an interruption as a final rewake.
 AUTOARM_COMMITTED_ALARM=0
 # The guard's attended-block budget (bin/fm-turnend-guard.sh --claude owns the
@@ -280,6 +304,112 @@ if ! fm_session_lock_owned_by_self "$STATE"; then
   RECOVER_SESSION_LOCK=1
 fi
 
+# --- opt-in turn-failure stop (header "StopFailure circuit breaker") ---------
+turn_failure_save() {  # <value>
+  { printf '%s\n' "$1" > "$TURN_FAILURE_COUNT.tmp" && mv -f "$TURN_FAILURE_COUNT.tmp" "$TURN_FAILURE_COUNT"; } 2>/dev/null && return 0
+  rm -f "$TURN_FAILURE_COUNT.tmp" 2>/dev/null
+  return 1
+}
+
+# Returns 1 only when this StopFailure must not schedule another turn.
+turn_failure_stop() {
+  local prev='' count='' pending='' cause='' error line rc=0
+  if [ "$HOOK_EVENT_NAME" = StopFailure ]; then
+    [ -e "$CONFIG/claude-turn-failure-stop" ] || return 0
+  else
+    # Not gated on the flag: a blocker recorded before the flag was removed still resolves.
+    [ -f "$TURN_FAILURE_COUNT" ] || return 0
+  fi
+  # Bounded: an unreclaimable lock must not hold the hook until Claude kills it, which would drop the continuation.
+  fm_lock_acquire_wait_max "$TURN_FAILURE_COUNT.lock" 10 || return 0
+  { IFS= read -r prev < "$TURN_FAILURE_COUNT"; } 2>/dev/null || true
+  read -r count pending cause <<< "$prev"
+  case "$count" in 1|2|3) ;; resolving) pending=resolving; count=0 ;; *) count=0 ;; esac
+  case "$pending" in resolving|reporting) ;; *) pending= ;; esac
+  if [ "$HOOK_EVENT_NAME" = StopFailure ]; then
+    if [ "$count" = 3 ] && [ "$pending" != reporting ]; then
+      fm_lock_release "$TURN_FAILURE_COUNT.lock"
+      return 1
+    fi
+    if [ "$pending" = reporting ]; then
+      # The saved cause keeps the retried line equal to one already written, so neither record gets a second blocker.
+      error=$cause
+      # If the retry fails too, the count to restore must not be a tripped one.
+      prev='0 resolving'
+    else
+      error=$(printf '%s' "$PAYLOAD" | jq -r '.error // empty | strings' 2>/dev/null || true)
+      case "$error" in
+        authentication_failed|oauth_org_not_allowed|account_on_hold|billing_error|invalid_request|model_not_found|cloud_credential_error) count=3 ;;
+        *) error=transient_or_unknown; count=$((count + 1)) ;;
+      esac
+      [ "$count" -lt 3 ] || pending="reporting $error"
+      # A blocker published without a saved count would never be resolved, so a failed save keeps the continuation.
+      if ! turn_failure_save "$count${pending:+ $pending}" || [ "$count" -lt 3 ]; then
+        fm_lock_release "$TURN_FAILURE_COUNT.lock"
+        return 0
+      fi
+    fi
+    line="blocked [key=claude-turn-failure]: Claude cannot complete turns ($error). Automatic continuations stopped. Correct the account or service error and send a new prompt."
+  elif [ "$count" -ge 3 ] || [ -n "$pending" ]; then
+    line='resolved [key=claude-turn-failure]: Claude completed a turn; automatic continuations can resume.'
+  else
+    rm -f "$TURN_FAILURE_COUNT"
+    fm_lock_release "$TURN_FAILURE_COUNT.lock"
+    return 0
+  fi
+  # shellcheck source=bin/fm-parent-channel-lib.sh
+  . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
+  if ! fm_parent_channel_append_once "$STATE/supervisor-health.status" "$(status_stamp_line "$line")" claude-turn-failure 2>/dev/null; then
+    rc=1
+    if [ "$HOOK_EVENT_NAME" = StopFailure ]; then
+      # A stop with no blocker on record would leave nothing to explain the silence, so undo the trip and keep the continuation.
+      if [ -n "$prev" ]; then
+        printf '%s\n' "$prev" > "$TURN_FAILURE_COUNT" 2>/dev/null || rm -f "$TURN_FAILURE_COUNT"
+      else
+        rm -f "$TURN_FAILURE_COUNT"
+      fi
+      fm_lock_release "$TURN_FAILURE_COUNT.lock"
+      return 0
+    fi
+  fi
+  fm_parent_channel_report "$FM_HOME" "$STATE" "$line" claude-turn-failure
+  # 1 is a main home, which has no parent to tell.
+  [ "$?" -le 1 ] || rc=1
+  if [ "$HOOK_EVENT_NAME" = StopFailure ]; then
+    # A finished stop never reaches here: the early return above stops a stop the parent already heard of.
+    if [ "$rc" -ne 0 ]; then
+      read -r count _ <<< "$prev"
+      case "$count" in 1|2) ;; *) count=0 ;; esac
+      printf '%s resolving\n' "$count" > "$TURN_FAILURE_COUNT" 2>/dev/null || rm -f "$TURN_FAILURE_COUNT"
+      fm_lock_release "$TURN_FAILURE_COUNT.lock"
+      return 0
+    fi
+    # If this save fails, the next StopFailure repeats both records, which are written only once.
+    turn_failure_save 3
+    fm_lock_release "$TURN_FAILURE_COUNT.lock"
+    return 1
+  fi
+  # An undelivered resolution is retried by the next Stop without holding the StopFailure count at 3.
+  if [ "$rc" -eq 0 ]; then
+    rm -f "$TURN_FAILURE_COUNT"
+  else
+    printf 'resolving\n' > "$TURN_FAILURE_COUNT" 2>/dev/null
+  fi
+  fm_lock_release "$TURN_FAILURE_COUNT.lock"
+  return 0
+}
+if [ "$RECOVER_SESSION_LOCK" -eq 0 ]; then
+  turn_failure_stop || exit 0
+fi
+
+# A count of 3 is a recorded stop; an earlier hook still waiting on its watcher must not commit a continuation past it.
+turn_failure_tripped() {
+  local count=''
+  [ -e "$CONFIG/claude-turn-failure-stop" ] || return 1
+  { read -r count _ < "$TURN_FAILURE_COUNT"; } 2>/dev/null || true
+  [ "$count" = 3 ]
+}
+
 # --- AFK: the away daemon owns the watcher and triage; never rewake ----------
 [ -e "$STATE/.afk" ] && exit 0
 
@@ -304,6 +434,7 @@ need_main() {
 if [ "$RECOVER_SESSION_LOCK" -eq 1 ]; then
   "$SCRIPT_DIR/fm-lock.sh" >/dev/null 2>&1 || exit 0
   fm_session_lock_owned_by_self "$STATE" || exit 0
+  turn_failure_stop || exit 0
 fi
 
 # --- single-flight generation claim --------------------------------------------
@@ -372,6 +503,7 @@ autoarm_log_rewake() {  # <accepted|refused> <branch>
 autoarm_commit() {  # <outcome> [marker-file] [interrupted-session-identity]
   local outcome=$1 marker=${2:-} marker_identity=${3:-} session_pid recovery rc=0
   stopfailure_pace
+  turn_failure_tripped && return 2
   if [ "$outcome" = rewake ]; then
     FM_RECOVERY_MARKER_TOKEN=
     fm_session_lock_owned_by_self "$STATE" || { autoarm_log_rewake refused session-lock; return 2; }
@@ -453,6 +585,7 @@ stopfailure_paced() {
 autoarm_commit_attended_alarm() {
   local session_id budget_session budget_count rc=1 i=0
   stopfailure_pace
+  turn_failure_tripped && return 1
   fm_lock_try_acquire "$OWNER_LOCK" || return 1
   while ! fm_lock_try_acquire "$BUDGET_LOCK"; do
     if [ "$i" -ge 20 ]; then
@@ -812,9 +945,10 @@ if [ "$ACTIONABLE" -eq 1 ]; then
     [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
     exit 2
   fi
-  # Header "Refused rewake": silent only when another owner delivers, or main
-  # already acknowledged this wake and nothing is left in the queue.
-  if ! fm_session_lock_owned_by_self "$STATE" || ! fm_autoarm_still_owner "$STATE" "$MY_GEN" \
+  # Header "Refused rewake": silent only when another owner delivers, main
+  # already acknowledged this wake and nothing is left in the queue, or the
+  # opt-in turn-failure stop stands.
+  if turn_failure_tripped || ! fm_session_lock_owned_by_self "$STATE" || ! fm_autoarm_still_owner "$STATE" "$MY_GEN" \
     || { [[ "$FM_RECOVERY_MARKER_TOKEN" == acked:* ]] && [ ! -s "$STATE/.wake-queue" ]; }; then
     [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
     exit 0
@@ -827,7 +961,7 @@ if [ "$ACTIONABLE" -eq 1 ]; then
     fi
     # autoarm_exit_suppressed would read the healthy watcher as recovery and
     # drop the wake, so this path bounds its own repeats from the log.
-    if ! fm_autoarm_still_owner "$STATE" "$MY_GEN" \
+    if turn_failure_tripped || ! fm_autoarm_still_owner "$STATE" "$MY_GEN" \
       || [ "$(grep -c " try=2 result=refused .* wake=$REWAKE_WAKE\$" "$REWAKE_LOG" 2>/dev/null)" -gt "$BLOCK_BUDGET" ]; then
       [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
       exit 0
@@ -839,7 +973,7 @@ if [ "$ACTIONABLE" -eq 1 ]; then
   [ "$HOST_MODE" -eq 0 ] || REWAKE_SOURCE='supervision host'
   printf 'firstmate watcher auto-arm FAILED - the %s returned an actionable wake, but its rewake could not be committed; state/.claude-autoarm-rewake.log has the reason.\n' "$REWAKE_SOURCE" >&2
   # A failed notice write must not lose the wake while this hook still owns it.
-  if autoarm_commit failed "$FAILURE_NOTICE" || fm_autoarm_still_owner "$STATE" "$MY_GEN"; then
+  if autoarm_commit failed "$FAILURE_NOTICE" || { ! turn_failure_tripped && fm_autoarm_still_owner "$STATE" "$MY_GEN"; }; then
     [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
     exit 2
   fi
