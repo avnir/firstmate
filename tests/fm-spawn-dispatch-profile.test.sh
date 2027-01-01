@@ -2016,6 +2016,53 @@ test_pi_exclude_tools_malformed_entry_refuses_before_endpoint() {
   pass "a malformed exclusion entry refuses the spawn before any launch or record"
 }
 
+test_claude_worker_env_reaches_matching_launches() {
+  local rec id kindflag out status launch
+  for kindflag in --ship --scout; do
+    id="go-env-${kindflag#--}-z9p"
+    rec=$(make_spawn_case "worker-env-${kindflag#--}" claude "$id")
+    read_case_record "$rec"
+    printf '%s\n' '# long Go jobs' '' '* CLAUDE_CODE_AUTO_COMPACT_WINDOW=250000' \
+      'go-* CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000' 'web-* CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000' \
+      '* CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1' '* syncClaudeAiSkills=false' '* syncClaudeAiPlugins=false' \
+      > "$HOME_DIR/config/claude-worker-env"
+    if [ "$kindflag" = --scout ]; then
+      out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout)
+    else
+      out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+    fi
+    status=$?
+    expect_code 0 "$status" "$kindflag spawn with claude-worker-env should succeed"$'\n'"$out"
+    launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+    assert_contains "$launch" "CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1 " \
+      "$kindflag launch must carry the last matching line of each name"
+    assert_contains "$launch" '"syncClaudeAiSkills":false,"syncClaudeAiPlugins":false' \
+      "$kindflag launch settings must leave out the account's skills and plugins"
+  done
+  pass "config/claude-worker-env reaches matching Claude ship and scout launches"
+}
+
+test_claude_worker_env_malformed_line_refuses_before_endpoint() {
+  local rec id out status bad n=0
+  for bad in '*' 'CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000' '* CLAUDE_CODE_AUTO_COMPACT_WINDOW=99999' \
+    '* CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000001' '* CLAUDE_CODE_AUTO_COMPACT_WINDOW=300k' \
+    '* CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=yes' '* syncClaudeAiSkills=0' '* PATH=/tmp' \
+    'other-* CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1 extra'; do
+    n=$((n + 1))
+    id="worker-env-bad-$n-z9q"
+    rec=$(make_spawn_case "worker-env-bad-$n" claude "$id")
+    read_case_record "$rec"
+    printf '%s\n' '# comment' "$bad" > "$HOME_DIR/config/claude-worker-env"
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+    status=$?
+    expect_code 1 "$status" "malformed line '$bad' must refuse the spawn"
+    assert_contains "$out" "config/claude-worker-env line 2 is malformed" "the refusal must name the line of '$bad'"
+    [ ! -s "$LAUNCH_LOG" ] || fail "malformed line '$bad' still launched a worker"
+    [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "malformed line '$bad' still wrote a task record"
+  done
+  pass "a malformed claude-worker-env line refuses the spawn before any launch or record"
+}
+
 test_pi_exclude_tools_read_failure_refuses_before_launch() {
   local harness kind rec id out status bash_env
   for harness in pi pi-signed; do
@@ -3534,6 +3581,8 @@ test_pi_exclude_tools_worker_registry_reports
 test_pi_exclude_tools_absent_and_empty_lists
 test_exclude_tools_non_pi_runtime_refuses_non_empty_list
 test_pi_exclude_tools_malformed_entry_refuses_before_endpoint
+test_claude_worker_env_reaches_matching_launches
+test_claude_worker_env_malformed_line_refuses_before_endpoint
 test_pi_exclude_tools_read_failure_refuses_before_launch
 test_pi_exclude_tools_do_not_leak_across_homes_or_to_secondmates
 test_lean_tools_claude_launch_hides_the_list_and_restores_the_opt_in

@@ -1508,6 +1508,23 @@ test_exclude_tools_refusals_happen_before_the_agent_stops() {
   pass "fm-control relaunch: exclusion-list refusals happen before the running agent stops"
 }
 
+test_claude_worker_env_follows_the_relaunch() {
+  local dir out rc id=rl-worker-env
+  dir=$(new_case worker-env "$id")
+  add_ship_task "$dir" "$id" claude
+  mkdir -p "$dir/home/config"
+  printf '%s\n' '# windows' 'other-* CLAUDE_CODE_AUTO_COMPACT_WINDOW=99' > "$dir/home/config/claude-worker-env"
+  out=$(run_control "$dir" "$id" relaunch --note "bad window"); rc=$?
+  expect_code 1 "$rc" "a malformed claude-worker-env must refuse the relaunch"
+  assert_contains "$out" "config/claude-worker-env line 2 is malformed" "refusal must name the line"
+  [ ! -s "$dir/fake/literal" ] || fail "a refused relaunch sent lifecycle input"
+  printf '%s\n' 'rl-worker-* CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000' > "$dir/home/config/claude-worker-env"
+  out=$(run_control "$dir" "$id" relaunch --note "longer window"); rc=$?
+  expect_code 0 "$rc" "a relaunch with a valid claude-worker-env should succeed"$'\n'"$out"
+  assert_grep "CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000" "$dir/fake/literal" "the relaunch must read the configured window"
+  pass "fm-control relaunch: config/claude-worker-env is re-read, and a malformed line refuses before the agent stops"
+}
+
 # config/crew-opt-in-tools (docs/configuration.md "Lean worker tools"): the
 # task's recorded opt-in rides every relaunch. These cases execute the launch
 # the stub received against an argv-capturing stand-in for the harness, kept
@@ -3981,6 +3998,7 @@ test_secondmate_account_pin_follows_relaunch_and_refuses_before_stop
 test_pi_exclude_tools_follow_the_relaunch
 test_claude_exclude_tools_follow_the_relaunch
 test_exclude_tools_refusals_happen_before_the_agent_stops
+test_claude_worker_env_follows_the_relaunch
 test_lean_tools_opt_in_follows_the_relaunch_and_a_harness_switch
 test_lean_tools_relaunch_refusals_and_unlisted_opt_in
 test_lean_tools_promotion_records_the_opt_in_for_the_relaunch

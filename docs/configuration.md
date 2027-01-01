@@ -9,7 +9,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | --- | --- |
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
-| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [lean worker tools](#lean-worker-tools-configcrew-opt-in-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
+| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [lean worker tools](#lean-worker-tools-configcrew-opt-in-tools), [Claude worker context](#claude-worker-context-configclaude-worker-env), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Launching a primary session or using a built-in skill | [Requirements](#requirements) and [built-in skills](#built-in-skills) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [completed-result replay](#completed-result-replay-configresult-replay), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [Claude turn-failure stop](#claude-turn-failure-stop-configclaude-turn-failure-stop), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), and [primary permission-prompt alert](#primary-permission-prompt-alert-configprimary-prompt-alert) |
@@ -2079,7 +2079,7 @@ The host checks the same observation again immediately before submitting `/clear
 New work, unread wakes or child signals, unacknowledged steers, outstanding replies, open decisions and active merge or landing locks defer the restart.
 Missing or stale evidence leaves the session alone.
 Claude stays in the same process and its SessionStart hook restores the digest.
-Claude ship and scout launches use `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000` for automatic compaction.
+[Claude worker context](#claude-worker-context-configclaude-worker-env) owns the automatic compaction window of Claude ship and scout launches.
 For Codex the [ordinary relaunch](agent-control.md#transactional-relaunch) starts a fresh conversation in the same home with the recorded profile and runs session start against durable state.
 The primary logs each success to `state/.secondmate-relaunch-<id>` as `context-restart` with the count and harness.
 To bound a loop if the startup digest alone exceeds the limit, successful context restarts use the liveness attempt limit and window with a separate count from dead endpoint recovery.
@@ -2326,6 +2326,36 @@ An entry a recorded opt-in names that the file no longer lists is simply availab
 A recorded `mcp__claude_ai_<Name>` opt-in that the files no longer allow, as described under [Precedence](#precedence), leaves connector loading off and the brief lists that connector as not loaded, instead of refusing the relaunch.
 The file is not inherited: a secondmate home's workers follow that home's own `config/crew-opt-in-tools`, so create the file in each home that wants it, and a secondmate's own agent is not covered.
 [`bin/fm-exclude-tools-lib.sh`](../bin/fm-exclude-tools-lib.sh) owns the resolution, and [`bin/fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the launch mechanics.
+
+## Claude worker context (config/claude-worker-env)
+
+Claude ship and scout workers compact automatically at 200000 tokens.
+The optional local, gitignored `config/claude-worker-env` changes that window, or leaves skills out of the worker's first request, for the tasks a line names.
+Each line is `<task-id glob> NAME=value`; blank lines and lines starting with `#` are ignored, and the last matching line for a name wins.
+
+```text
+# long Go jobs
+go-* CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000
+* CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1
+* syncClaudeAiSkills=false
+* syncClaudeAiPlugins=false
+```
+
+| Name | Value | Effect |
+| --- | --- | --- |
+| `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | 100000 to 1000000 | The automatic compaction window. |
+| `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS` | `0` or `1` | `1` leaves out the skills built into Claude Code. |
+| `syncClaudeAiSkills` | `true` or `false` | `false` leaves out the skills synced from the claude.ai account (`anthropic-skills:*`). |
+| `syncClaudeAiPlugins` | `true` or `false` | `false` leaves out the plugins synced from the claude.ai account, such as `design:*`, with everything they carry. |
+
+Project skills and plugins installed on the machine stay available.
+Set `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1` only when [`config/crew-exclude-tools`](#worker-tool-exclusions-configcrew-exclude-tools) hides `Workflow`: with that tool loaded, the switch made the first request larger.
+[The measurement](verification/runtime-backends.md#claude-worker-skill-switches) has the numbers.
+
+The file is read on every Claude ship and scout launch and relaunch.
+Any other name, value, or line shape refuses the launch with the line number, before anything is created or stopped.
+The `syncClaudeAi` names travel in the launch's `--settings`, so a raw launch command and `backend=t3code` skip them with a `notice:`.
+Secondmates, interactive sessions, and the user's own Claude settings are unaffected, and the file is not inherited by secondmate homes.
 
 ## Worker account pin (config/claude-account, config/pi-account)
 

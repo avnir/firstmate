@@ -566,6 +566,9 @@
 #   own the Pi and Claude launch substitutions, and the launch brief gains a
 #   short "# Worker tools" section naming the task's opted-in and unloaded lean
 #   tools whenever the lean list applies.
+# Claude worker context (config/claude-worker-env):
+#   docs/configuration.md "Claude worker context" owns the file. It resolves
+#   through the same library at the same point, for Claude ships and scouts.
 # Worker account pin (config/claude-account, config/pi-account):
 #   Opt-in. docs/configuration.md's "Worker account pin" section owns unpinned
 #   account selection. A present file pins every supported launch of
@@ -3582,6 +3585,12 @@ if [ "$KIND" != secondmate ]; then
   fm_worker_tools_resolve "$HARNESS" "$RAW_LAUNCH" "$BACKEND" "$CONFIG" "$OPT_IN_TOOLS" || exit 1
   EXCLUDE_TOOLS=$FM_TOOLS_HARD
   HIDDEN_TOOLS=$FM_TOOLS_HIDDEN
+  if [ "$HARNESS" = claude ]; then
+    fm_claude_worker_env_resolve "$CONFIG" "$ID" || exit 1
+    if [ -n "$FM_CLAUDE_WORKER_SETTINGS" ] && { [ "$RAW_LAUNCH" = 1 ] || [ "$BACKEND" = t3code ]; }; then
+      echo "notice: the syncClaudeAi entries of config/claude-worker-env are not applied to a raw launch command or backend=t3code, which take no Firstmate-built --settings" >&2
+    fi
+  fi
 fi
 
 case "$HARNESS" in
@@ -8163,7 +8172,7 @@ case "$LAUNCH" in
       [ -z "$claude_tool_search" ] \
         || claude_lean_settings="$claude_lean_settings"',"env":{"ENABLE_TOOL_SEARCH":"'"$claude_tool_search"'"}'
     fi
-    claude_settings="'{\"feedbackDrafts\":\"off\"${claude_lean_settings}__CLAUDEATTRIBUTION__}'"
+    claude_settings="'{\"feedbackDrafts\":\"off\"${claude_lean_settings}${FM_CLAUDE_WORKER_SETTINGS}__CLAUDEATTRIBUTION__}'"
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$claude_settings}
   fi
   ;;
@@ -8357,9 +8366,8 @@ if [ -n "$WORKER_ACCOUNT" ]; then
 elif [ "$HARNESS" = claude ] && [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
   LAUNCH="CLAUDE_CONFIG_DIR=$(shell_quote "$CLAUDE_CONFIG_DIR") $LAUNCH"
 fi
-CLAUDE_COMPACT_ENV=CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000
 if [ "$HARNESS" = claude ] && [ "$KIND" != secondmate ]; then
-  LAUNCH="$CLAUDE_COMPACT_ENV $LAUNCH"
+  LAUNCH="${FM_CLAUDE_WORKER_ENV[*]} $LAUNCH"
 fi
 # Like CLAUDE_CONFIG_DIR above, FM_HOME cannot be left to pane inheritance:
 # every worker gets its home explicitly, or its bin/*.sh scripts fall back to
@@ -8551,7 +8559,7 @@ if [ "$BACKEND" = t3code ]; then
   fi
   if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     T3CODE_ENV+=("FM_TASK_ID=$ID" "FM_HOME=$FM_HOME")
-    [ "$HARNESS" != claude ] || T3CODE_ENV+=("$CLAUDE_COMPACT_ENV")
+    [ "$HARNESS" != claude ] || T3CODE_ENV+=("${FM_CLAUDE_WORKER_ENV[@]}")
   fi
   if [ -n "$SPAWN_TRACEPARENT" ] && spawn_record_traceparent; then
     T3CODE_ENV+=("TRACEPARENT=$SPAWN_TRACEPARENT")

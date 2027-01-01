@@ -5,10 +5,12 @@
 #   config/crew-exclude-tools  hard exclusions: tools no ship or scout worker gets
 #   config/crew-opt-in-tools   lean worker tools: tools a worker gets only when
 #                              its task opts in to them (opt_in_tools= in meta)
+#   config/claude-worker-env   per-task compaction window and skill switches for
+#                              Claude ship and scout workers
 #
-# docs/configuration.md "Worker tool exclusions" and "Lean worker tools" own the
-# file formats, precedence, and operator contract; bin/fm-spawn.sh's header
-# owns launch-flag mechanics. Name verification belongs inside the worker's
+# docs/configuration.md "Worker tool exclusions", "Lean worker tools", and
+# "Claude worker context" own the file formats, precedence, and operator
+# contract; bin/fm-spawn.sh's header owns launch-flag mechanics. Name verification belongs inside the worker's
 # loaded-tool registry, never in an out-of-band server connection from these
 # launch-time checks.
 
@@ -267,4 +269,44 @@ fm_worker_tools_brief_section() {
   printf '%s\n' "Opted in for this task: ${opted:-none}."
   [ -z "$hidden" ] || printf '%s\n' "Not loaded for this task: $hidden."
   printf '%s\n' "If the work needs a tool that is not loaded, report \`blocked:\` naming it instead of working around its absence."
+}
+
+# fm_claude_worker_env_resolve <config-dir> <task-id>: resolve
+# config/claude-worker-env for one Claude ship or scout launch. Every line is
+# validated, matching or not; non-zero with the line number on stderr when one
+# is malformed. Sets, in the caller's shell:
+#   FM_CLAUDE_WORKER_ENV       NAME=value words for the launch environment
+#   FM_CLAUDE_WORKER_SETTINGS  ',"key":value' members for the --settings JSON
+# shellcheck disable=SC2034 # Output globals, read by the sourcing caller.
+fm_claude_worker_env_resolve() {
+  local file=$1/claude-worker-env id=$2 line glob entry extra n=0 window=200000 bundled='' skills='' plugins=''
+  FM_CLAUDE_WORKER_ENV=(CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000)
+  FM_CLAUDE_WORKER_SETTINGS=
+  [ -e "$file" ] || [ -L "$file" ] || return 0
+  if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+    echo "error: config/claude-worker-env must be a readable regular file" >&2
+    return 1
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    read -r glob entry extra <<<"$line"
+    case "$glob" in '' | '#'*) continue ;; esac
+    if [ -n "$extra" ] || ! [[ "$entry" =~ ^(CLAUDE_CODE_AUTO_COMPACT_WINDOW=([1-9][0-9]{5}|1000000)|CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=[01]|syncClaudeAi(Skills|Plugins)=(true|false))$ ]]; then
+      echo "error: config/claude-worker-env line $n is malformed: '$line'; expected '<task-id glob> NAME=value' with CLAUDE_CODE_AUTO_COMPACT_WINDOW (100000 to 1000000), CLAUDE_CODE_DISABLE_BUNDLED_SKILLS (0 or 1), syncClaudeAiSkills or syncClaudeAiPlugins (true or false)" >&2
+      return 1
+    fi
+    # shellcheck disable=SC2254 # The first field is a glob by contract.
+    case "$id" in $glob) ;; *) continue ;; esac
+    case "$entry" in
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW=*) window=${entry#*=} ;;
+    CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=*) bundled=$entry ;;
+    syncClaudeAiSkills=*) skills=",\"syncClaudeAiSkills\":${entry#*=}" ;;
+    syncClaudeAiPlugins=*) plugins=",\"syncClaudeAiPlugins\":${entry#*=}" ;;
+    esac
+  done <"$file" || {
+    echo "error: cannot read config/claude-worker-env" >&2
+    return 1
+  }
+  FM_CLAUDE_WORKER_ENV=("CLAUDE_CODE_AUTO_COMPACT_WINDOW=$window" ${bundled:+"$bundled"})
+  FM_CLAUDE_WORKER_SETTINGS=$skills$plugins
 }

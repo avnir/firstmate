@@ -110,7 +110,9 @@
 #              lists (bin/fm-exclude-tools-lib.sh): a malformed hard exclusion
 #              or lean tool list, or a replacement runtime that cannot hide the
 #              hard exclusions. A ship or scout replacement keeps the task's
-#              recorded lean-tool opt-in (opt_in_tools=).
+#              recorded lean-tool opt-in (opt_in_tools=). A malformed
+#              config/claude-worker-env refuses a Claude ship or scout
+#              replacement the same way.
 #              Refused on t3code before anything is stopped: a T3 thread
 #              keeps its conversation, so a new turn or a provider change on
 #              it continues the same agent rather than a fresh one
@@ -1328,6 +1330,9 @@ resolve_relaunch_profile() {
       printf '%s\n' "$tools_out" >&2
       return 1
     }
+    # Likewise a malformed config/claude-worker-env.
+    [ "$TARGET_HARNESS" != claude ] \
+      || fm_claude_worker_env_resolve "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" "$ID" || return 1
   fi
 }
 

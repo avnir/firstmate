@@ -765,6 +765,31 @@ The token-free live guard refreshes the per-version evidence and fails naming th
 bin/fm-test-run.sh tests/fm-claude-tool-exclude-live.test.sh
 ```
 
+## Claude worker skill switches
+
+[Claude worker context](../configuration.md#claude-worker-context-configclaude-worker-env) owns the contract; this record owns the measurement.
+Verified on 2027-01-02 with Claude Code 2.1.358 on macOS, model `claude-haiku-5-5`, in an empty directory with no MCP servers:
+
+```sh
+claude -p "say ok" --model claude-haiku-5-5 --output-format stream-json --verbose --strict-mcp-config
+```
+
+The figures are the first request's `input_tokens` plus `cache_creation_input_tokens` plus `cache_read_input_tokens`.
+The worker column adds `--disallowedTools` with `mcp__claude-artifacts,Artifact,Workflow,ScheduleWakeup,AskUserQuestion,ReportFindings,ReadNotifications,ListAgents,claude.ai-connectors`.
+
+| Switch | No tools hidden | Worker tools hidden |
+| --- | --- | --- |
+| none | 30610 | 25350 |
+| `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1` | 34460 | 22641 |
+| `"syncClaudeAiSkills":false` | 26849 | not measured |
+| `"syncClaudeAiPlugins":false` | 30002 | not measured |
+| both `syncClaudeAi` keys | 26223 | 20963 |
+| all three | 30073 | 18254 |
+
+Two repeats of every arm in the first column matched exactly; the worker column is one run per arm.
+With only `Workflow` hidden, disabling the bundled skills took the request from 28540 to 25831, so the increase in the first column comes with that tool.
+With all three switches, the session still listed a project's own `.claude/skills` skill and every skill of the installed ponytail plugin.
+
 ## Lean worker tools
 
 [Lean worker tools](../configuration.md#lean-worker-tools-configcrew-opt-in-tools) owns the contract; this record owns the measurements behind its Claude launch shape.
